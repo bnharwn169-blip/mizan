@@ -109,4 +109,34 @@ class MizanCoreTests {
             }
         }
     }
+
+    @Test
+    fun parseDiskstats_sortsAppsByTotalSize() {
+        val raw = """
+            Latency: 1ms [512B Data Write]
+            Package Names: ["com.small.app", "com.big.app"]
+            App Sizes: [1000000, 50000000]
+            App Data Sizes: [500000, 120000000]
+            Cache Sizes: [200000, 30000000]
+        """.trimIndent()
+        val parsed = com.mizan.care.modules.StorageAnalyzerModule.parseDiskstats(raw)
+        assertEquals(2, parsed.size)
+        assertEquals("com.big.app", parsed.first().packageName)
+        assertEquals(200_000_000L, parsed.first().totalBytes)
+        assertEquals(30_000_000L, parsed.first().cacheBytes)
+    }
+
+    @Test
+    fun parseTopDrainers_extractsEstimatedMah() {
+        val raw = """
+            Uid u0a123: 145.2 ( cpu=100 wifi=45.2 )
+            Uid 1000: 80.5 ( cpu=80.5 )
+            Uid 0: 120.0 ( ignored root )
+            Uid u0a200: 1.2 ( below threshold )
+        """.trimIndent()
+        val drainers = com.mizan.care.modules.BatteryLabModule.parseTopDrainers(raw)
+        assertEquals(2, drainers.size)
+        assertEquals("u0a123", drainers.first().uid)
+        assertEquals(145.2f, drainers.first().mahEstimate, 0.01f)
+    }
 }

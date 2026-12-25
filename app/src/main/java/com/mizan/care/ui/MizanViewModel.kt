@@ -2,6 +2,8 @@ package com.mizan.care.ui
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mizan.care.MizanApp
@@ -13,12 +15,21 @@ import com.mizan.care.diagnostics.DeviceDiagnostics
 import com.mizan.care.diagnostics.DiagnosticsEngine
 import com.mizan.care.modules.AppEntry
 import com.mizan.care.modules.AppManagerModule
+import com.mizan.care.modules.BackupReportModule
+import com.mizan.care.modules.BatteryLabModule
+import com.mizan.care.modules.BatteryLabReport
+import com.mizan.care.modules.CrashDoctorModule
+import com.mizan.care.modules.CrashDoctorReport
 import com.mizan.care.modules.DnsPreset
 import com.mizan.care.modules.LocalizationModule
 import com.mizan.care.modules.ModesModule
 import com.mizan.care.modules.ModuleActionResult
 import com.mizan.care.modules.NetworkModule
 import com.mizan.care.modules.OptimizationModule
+import com.mizan.care.modules.PrivacyAuditModule
+import com.mizan.care.modules.SensitivePermissionItem
+import com.mizan.care.modules.StorageAnalyzerModule
+import com.mizan.care.modules.StorageReport
 import com.mizan.care.modules.UsageModePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,12 +40,27 @@ import kotlinx.coroutines.launch
 class MizanViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as MizanApp
     private val rollbackStore = app.rollbackStore
-    private val modePrefs = application.getSharedPreferences("mizan_state", Context.MODE_PRIVATE)
+    private val prefs = application.getSharedPreferences("mizan_state", Context.MODE_PRIVATE)
 
     val privilegeMode: StateFlow<PrivilegeMode> = PrivilegeManager.mode
 
+    private val _isDarkTheme = MutableStateFlow(prefs.getBoolean("dark_theme", true))
+    val isDarkTheme: StateFlow<Boolean> = _isDarkTheme.asStateFlow()
+
     private val _diagnostics = MutableStateFlow(DeviceDiagnostics())
     val diagnostics: StateFlow<DeviceDiagnostics> = _diagnostics.asStateFlow()
+
+    private val _storageReport = MutableStateFlow(StorageReport())
+    val storageReport: StateFlow<StorageReport> = _storageReport.asStateFlow()
+
+    private val _batteryReport = MutableStateFlow(BatteryLabReport())
+    val batteryReport: StateFlow<BatteryLabReport> = _batteryReport.asStateFlow()
+
+    private val _privacyItems = MutableStateFlow<List<SensitivePermissionItem>>(emptyList())
+    val privacyItems: StateFlow<List<SensitivePermissionItem>> = _privacyItems.asStateFlow()
+
+    private val _crashReport = MutableStateFlow(CrashDoctorReport())
+    val crashReport: StateFlow<CrashDoctorReport> = _crashReport.asStateFlow()
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
@@ -57,11 +83,17 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeLocaleTag = MutableStateFlow("")
     val activeLocaleTag: StateFlow<String> = _activeLocaleTag.asStateFlow()
 
-    private val _activeModeId = MutableStateFlow(modePrefs.getString("active_mode", "normal") ?: "normal")
+    private val _activeModeId = MutableStateFlow(prefs.getString("active_mode", "normal") ?: "normal")
     val activeModeId: StateFlow<String> = _activeModeId.asStateFlow()
 
     init {
         refreshAll()
+    }
+
+    fun toggleTheme() {
+        val next = !_isDarkTheme.value
+        _isDarkTheme.value = next
+        prefs.edit().putBoolean("dark_theme", next).apply()
     }
 
     fun refreshAll() {
@@ -69,12 +101,43 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
         _rollbacks.value = rollbackStore.list()
         scanDiagnostics()
         loadApps()
+        scanBatteryLab()
         syncActiveSettings()
+    }
+
+    fun scanStorage() {
+        viewModelScope.launch {
+            _busy.value = true
+            _storageReport.value = StorageAnalyzerModule.analyze(getApplication())
+            _busy.value = false
+        }
+    }
+
+    fun scanBatteryLab() {
+        viewModelScope.launch {
+            _batteryReport.value = BatteryLabModule.collect(getApplication())
+        }
+    }
+
+    fun scanPrivacy() {
+        viewModelScope.launch {
+            _busy.value = true
+            _privacyItems.value = PrivacyAuditModule.scanUserApps(getApplication())
+            _busy.value = false
+        }
+    }
+
+    fun scanCrashes() {
+        viewModelScope.launch {
+            _busy.value = true
+            _crashReport.value = CrashDoctorModule.scan()
+            _busy.value = false
+        }
     }
 
     private fun syncActiveSettings() {
         if (!PrivilegeManager.isShellAvailable()) return
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             val dnsMode = ShellExecutor.run("settings get global private_dns_mode", 4L).stdout.trim()
             val dnsSpec = ShellExecutor.run("settings get global private_dns_specifier", 4L).stdout.trim()
             _activeDnsId.value = when {
@@ -138,9 +201,7 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun grantLocalePermission() {
-        runAction {
-            LocalizationModule.grantChangeConfiguration(getApplication())
-        }
+        runAction { LocalizationModule.grantChangeConfiguration(getApplication()) }
     }
 
     fun refreshCellular() {
@@ -164,7 +225,11 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearCaches() {
-        runAction { OptimizationModule.clearAllCaches() }
+        runAction {
+            val res = OptimizationModule.clearAllCaches()
+            _storageReport.value = StorageAnalyzerModule.analyze(getApplication())
+            res
+        }
     }
 
     fun runArtOpt() {
@@ -192,7 +257,19 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
             val res = ModesModule.activateMode(mode, rollbackStore)
             if (res.ok) {
                 _activeModeId.value = mode.id
-                modePrefs.edit().putString("active_mode", mode.id).apply()
+                prefs.edit().putString("active_mode", mode.id).apply()
+            }
+            res
+        }
+    }
+
+    fun revokePrivacyPermission(item: SensitivePermissionItem) {
+        runAction {
+            val res = PrivacyAuditModule.revokePermission(item, rollbackStore)
+            if (res.ok) {
+                _privacyItems.value = _privacyItems.value.filterNot {
+                    it.packageName == item.packageName && it.permission == item.permission
+                }
             }
             res
         }
@@ -215,13 +292,11 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
             val details = listOf(cache, bg, anim)
                 .map { res -> if (res.detail.isNotBlank()) "${res.message} (${res.detail})" else res.message }
                 .joinToString(" • ")
-            _statusBanner.value = ModuleActionResult(
-                ok = ok,
-                message = message,
-                detail = details
-            )
+            _statusBanner.value = ModuleActionResult(ok = ok, message = message, detail = details)
             _rollbacks.value = rollbackStore.list()
             _diagnostics.value = DiagnosticsEngine.collect(getApplication())
+            _storageReport.value = StorageAnalyzerModule.analyze(getApplication())
+            _batteryReport.value = BatteryLabModule.collect(getApplication())
             syncActiveSettings()
             _busy.value = false
         }
@@ -261,7 +336,7 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
                 loadApps()
                 if (entry.category == "modes") {
                     _activeModeId.value = "normal"
-                    modePrefs.edit().putString("active_mode", "normal").apply()
+                    prefs.edit().putString("active_mode", "normal").apply()
                 }
                 _statusBanner.value = ModuleActionResult(true, "تم التراجع بنجاح: ${entry.title}")
             } else {
@@ -274,6 +349,46 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
             _diagnostics.value = DiagnosticsEngine.collect(getApplication())
             syncActiveSettings()
             _busy.value = false
+        }
+    }
+
+    fun shareMaintenanceReport(context: Context) {
+        val activeTitle = ModesModule.presets.firstOrNull { it.id == _activeModeId.value }?.title
+            ?: "الوضع المتوازن"
+        val report = BackupReportModule.buildMaintenanceReportText(
+            diag = _diagnostics.value,
+            storage = _storageReport.value,
+            battery = _batteryReport.value,
+            activeModeTitle = activeTitle,
+            rollbackCount = _rollbacks.value.size
+        )
+        BackupReportModule.shareText(context, "تقرير صيانة ميزان", report)
+        _statusBanner.value = ModuleActionResult(true, "تم تجهيز تقرير الصيانة للمشاركة.")
+    }
+
+    fun exportBackupJson(context: Context) {
+        val json = BackupReportModule.exportRollbacksJson(_rollbacks.value)
+        BackupReportModule.shareText(context, "نسخة احتياطية ميزان (JSON)", json)
+        _statusBanner.value = ModuleActionResult(true, "تم تصدير النسخة الاحتياطية لسجل التراجع.")
+    }
+
+    fun openDeveloperOptions(context: Context) {
+        try {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        } catch (_: Throwable) {
+            _statusBanner.value = ModuleActionResult(false, "فعّل خيارات المطور من حول الهاتف أولاً.")
+        }
+    }
+
+    fun openShizukuApp(context: Context) {
+        val launch = context.packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+        if (launch != null) {
+            context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } else {
+            _statusBanner.value = ModuleActionResult(false, "تطبيق Shizuku غير مثبت على الهاتف.")
         }
     }
 
@@ -302,6 +417,7 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
             _statusBanner.value = res
             _rollbacks.value = rollbackStore.list()
             _diagnostics.value = DiagnosticsEngine.collect(getApplication())
+            _batteryReport.value = BatteryLabModule.collect(getApplication())
             syncActiveSettings()
             _busy.value = false
         }
