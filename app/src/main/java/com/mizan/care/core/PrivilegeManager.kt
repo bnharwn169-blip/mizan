@@ -23,6 +23,7 @@ object PrivilegeManager {
         refresh()
     }
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
+        ShellExecutor.resetBinding()
         _mode.value = PrivilegeMode.SHIZUKU_NOT_RUNNING
     }
     private val permissionListener =

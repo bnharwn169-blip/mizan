@@ -190,7 +190,7 @@ fun MizanRootScreen(vm: MizanViewModel = viewModel()) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(res.message, color = MizanText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             if (res.detail.isNotBlank()) {
-                                Text(res.detail.take(180), color = MizanMuted, fontSize = 11.sp)
+                                Text(res.detail.take(400), color = MizanMuted, fontSize = 11.sp)
                             }
                         }
                         IconButton(onClick = { vm.clearBanner() }) {

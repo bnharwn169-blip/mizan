@@ -129,14 +129,23 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
     fun runQuickMaintenance() {
         viewModelScope.launch {
             _busy.value = true
+            PrivilegeManager.refresh()
             val cache = OptimizationModule.clearAllCaches()
             val bg = OptimizationModule.killBackgroundProcesses()
             val anim = OptimizationModule.setAnimationScale("0.5", rollbackStore)
             val ok = cache.ok || bg.ok || anim.ok
+            val message = when {
+                ok -> "اكتملت الصيانة الشاملة بنجاح."
+                !PrivilegeManager.isShellAvailable() -> "يلزم تفعيل Shizuku لتنفيذ الصيانة العميقة."
+                else -> "Shizuku مفعّل لكن فشل تنفيذ أوامر الصيانة."
+            }
+            val details = listOf(cache, bg, anim)
+                .map { res -> if (res.detail.isNotBlank()) "${res.message} (${res.detail})" else res.message }
+                .joinToString(" • ")
             _statusBanner.value = ModuleActionResult(
                 ok = ok,
-                message = if (ok) "اكتملت الصيانة السريعة بنجاح." else "يلزم تفعيل Shizuku لتنفيذ الصيانة العميقة.",
-                detail = listOf(cache.message, bg.message, anim.message).joinToString(" • ")
+                message = message,
+                detail = details
             )
             _rollbacks.value = rollbackStore.list()
             _diagnostics.value = DiagnosticsEngine.collect(getApplication())
