@@ -1,0 +1,90 @@
+package com.mizan.care
+
+import com.mizan.care.core.ShellExecutor
+import com.mizan.care.diagnostics.BatterySnapshot
+import com.mizan.care.diagnostics.DiagnosticsParsers
+import com.mizan.care.diagnostics.MemorySnapshot
+import com.mizan.care.diagnostics.StorageSnapshot
+import com.mizan.care.modules.AppManagerModule
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MizanCoreTests {
+
+    @Test
+    fun parseBattery_standardDumpsys() {
+        val raw = """
+            Current Battery Service state:
+              status: 2
+              health: 2
+              level: 78
+              voltage: 4120
+              temperature: 345
+        """.trimIndent()
+        val snap = DiagnosticsParsers.parseBattery(raw)
+        assertEquals(78, snap.levelPercent)
+        assertEquals(34.5f, snap.temperatureC, 0.01f)
+        assertEquals(4120, snap.voltageMv)
+        assertTrue(snap.charging)
+        assertEquals("جيدة", snap.healthLabel)
+    }
+
+    @Test
+    fun parseMeminfo_dumpsysFormat() {
+        val raw = """
+            Total RAM: 7,620,100K (status normal)
+             Free RAM: 2,048,000K (   100,000K cached pss)
+        """.trimIndent()
+        val snap = DiagnosticsParsers.parseMeminfo(raw)
+        assertTrue(snap.totalMb > 7000)
+        assertEquals(2000L, snap.availableMb)
+    }
+
+    @Test
+    fun parsePingMs_extractsLatency() {
+        val raw = "64 bytes from 1.1.1.1: icmp_seq=1 ttl=56 time=42.8 ms"
+        assertEquals(42, DiagnosticsParsers.parsePingMs(raw))
+        assertEquals(-1, DiagnosticsParsers.parsePingMs("unreachable"))
+    }
+
+    @Test
+    fun parseExitInfo_filtersNotableCrashes() {
+        val raw = """
+            package: com.example.badapp
+              ApplicationExitInfo #0:
+                process=com.example.badapp reason=REASON_ANR status=0
+            package: com.example.okapp
+              ApplicationExitInfo #0:
+                process=com.example.okapp reason=REASON_USER_REQUESTED status=0
+        """.trimIndent()
+        val crashes = DiagnosticsParsers.parseExitInfo(raw)
+        assertEquals(1, crashes.size)
+        assertEquals("com.example.badapp", crashes.first().packageName)
+    }
+
+    @Test
+    fun computeHealthScore_penalizesIssues() {
+        val (score, issues) = DiagnosticsParsers.computeHealthScore(
+            battery = BatterySnapshot(levelPercent = 50, temperatureC = 45f),
+            memory = MemorySnapshot(totalMb = 8000, availableMb = 500),
+            storage = StorageSnapshot(totalGb = 128f, freeGb = 5f),
+            crashCount = 2,
+            pingMs = 400
+        )
+        assertTrue(score < 50)
+        assertTrue(issues.size >= 4)
+    }
+
+    @Test
+    fun safetyGuards_blockDangerousCommandsAndCorePackages() {
+        assertFalse(ShellExecutor.isCommandSafe("rm -rf /system"))
+        assertFalse(ShellExecutor.isCommandSafe("dd if=/dev/zero of=/dev/block/sda"))
+        assertTrue(ShellExecutor.isCommandSafe("pm trim-caches 100G"))
+        assertTrue(AppManagerModule.isProtectedPackage("com.android.systemui"))
+        assertTrue(AppManagerModule.isProtectedPackage("com.mizan.care"))
+        assertTrue(AppManagerModule.isProtectedPackage("moe.shizuku.privileged.api"))
+        assertFalse(AppManagerModule.isProtectedPackage("com.facebook.katana"))
+    }
+}
