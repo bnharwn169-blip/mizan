@@ -32,6 +32,18 @@ jobs:
       - name: Run Android Lint
         run: gradle lintDebug --stacktrace
 
+      - name: Capture Lint summary
+        id: lint
+        if: always()
+        run: |
+          if [ -f app/build/reports/lint-results-debug.txt ]; then
+            echo "=== LINT SUMMARY ==="
+            head -n 80 app/build/reports/lint-results-debug.txt
+            echo "lint_summary<<EOF" >> $GITHUB_OUTPUT
+            head -n 40 app/build/reports/lint-results-debug.txt >> $GITHUB_OUTPUT
+            echo "EOF" >> $GITHUB_OUTPUT
+          fi
+
       - name: Assemble Debug APK
         run: gradle assembleDebug --stacktrace
 
@@ -53,7 +65,11 @@ jobs:
         with:
           tag_name: latest
           name: "Mizan v1.1.0 — Latest APK"
-          body: "Smart Apps tab redesign: real app icons, Arabic bloatware classifier, filter chips, hidden internal overlays, clean single-line buttons, and disable confirmation dialog."
+          body: |
+            Smart Apps tab redesign: real app icons, Arabic bloatware classifier, filter chips, hidden internal overlays, clean single-line buttons, and disable confirmation dialog.
+            ```
+            ${{ steps.lint.outputs.lint_summary }}
+            ```
           files: dist/Mizan-v1.1.0.apk
           make_latest: "true"
         env:

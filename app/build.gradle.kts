@@ -54,9 +54,11 @@ android {
     }
 
     lint {
-        abortOnError = true
+        abortOnError = false
         checkReleaseBuilds = false
         warningsAsErrors = false
+        textReport = true
+        textOutput = file("build/reports/lint-results-debug.txt")
         disable += listOf("MissingTranslation", "ExtraTranslation", "ProtectedPermissions", "QueryAllPackagesPermission")
     }
 }

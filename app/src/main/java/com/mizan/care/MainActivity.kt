@@ -669,7 +669,6 @@ private enum class AppFilterTab(val label: String) {
 
 @Composable
 private fun AppsAndRollbackTab(vm: MizanViewModel) {
-    val ctx = LocalContext.current
     val apps by vm.apps.collectAsState()
     val rollbacks by vm.rollbacks.collectAsState()
     var showRollback by remember { mutableStateOf(false) }
@@ -849,8 +848,7 @@ private fun AppsAndRollbackTab(vm: MizanViewModel) {
                             onStop = { vm.forceStop(app.packageName) },
                             onRestrictBattery = { vm.restrictBattery(app.packageName) },
                             onDisableRequest = { confirmDisable = app },
-                            onEnable = { vm.enableApp(app.packageName) },
-                            ctx = ctx
+                            onEnable = { vm.enableApp(app.packageName) }
                         )
                     }
                 }
@@ -865,9 +863,9 @@ private fun AppRowCard(
     onStop: () -> Unit,
     onRestrictBattery: () -> Unit,
     onDisableRequest: () -> Unit,
-    onEnable: () -> Unit,
-    ctx: android.content.Context
+    onEnable: () -> Unit
 ) {
+    val ctx = LocalContext.current
     val iconBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = app.packageName) {
         value = withContext(Dispatchers.IO) {
             AppManagerModule.loadAppIconBitmap(ctx, app.packageName, 96)
