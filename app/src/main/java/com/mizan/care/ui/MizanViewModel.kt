@@ -15,9 +15,11 @@ import com.mizan.care.modules.AppEntry
 import com.mizan.care.modules.AppManagerModule
 import com.mizan.care.modules.DnsPreset
 import com.mizan.care.modules.LocalizationModule
+import com.mizan.care.modules.ModesModule
 import com.mizan.care.modules.ModuleActionResult
 import com.mizan.care.modules.NetworkModule
 import com.mizan.care.modules.OptimizationModule
+import com.mizan.care.modules.UsageModePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -27,6 +29,7 @@ import kotlinx.coroutines.launch
 class MizanViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as MizanApp
     private val rollbackStore = app.rollbackStore
+    private val modePrefs = application.getSharedPreferences("mizan_state", Context.MODE_PRIVATE)
 
     val privilegeMode: StateFlow<PrivilegeMode> = PrivilegeManager.mode
 
@@ -45,6 +48,18 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
     private val _rollbacks = MutableStateFlow<List<RollbackEntry>>(emptyList())
     val rollbacks: StateFlow<List<RollbackEntry>> = _rollbacks.asStateFlow()
 
+    private val _activeDnsId = MutableStateFlow("auto")
+    val activeDnsId: StateFlow<String> = _activeDnsId.asStateFlow()
+
+    private val _activeAnimScale = MutableStateFlow("1.0")
+    val activeAnimScale: StateFlow<String> = _activeAnimScale.asStateFlow()
+
+    private val _activeLocaleTag = MutableStateFlow("")
+    val activeLocaleTag: StateFlow<String> = _activeLocaleTag.asStateFlow()
+
+    private val _activeModeId = MutableStateFlow(modePrefs.getString("active_mode", "normal") ?: "normal")
+    val activeModeId: StateFlow<String> = _activeModeId.asStateFlow()
+
     init {
         refreshAll()
     }
@@ -54,6 +69,34 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
         _rollbacks.value = rollbackStore.list()
         scanDiagnostics()
         loadApps()
+        syncActiveSettings()
+    }
+
+    private fun syncActiveSettings() {
+        if (!PrivilegeManager.isShellAvailable()) return
+        viewModelScope.launch {
+            val dnsMode = ShellExecutor.run("settings get global private_dns_mode", 4L).stdout.trim()
+            val dnsSpec = ShellExecutor.run("settings get global private_dns_specifier", 4L).stdout.trim()
+            _activeDnsId.value = when {
+                dnsMode == "off" -> "off"
+                dnsMode == "hostname" && dnsSpec.contains("cloudflare") -> "cloudflare"
+                dnsMode == "hostname" && dnsSpec.contains("adguard") -> "adguard"
+                dnsMode == "hostname" && dnsSpec.contains("google") -> "google"
+                else -> "auto"
+            }
+
+            val anim = ShellExecutor.run("settings get global window_animation_scale", 4L).stdout.trim()
+            if (anim.isNotBlank() && anim != "null") {
+                _activeAnimScale.value = when {
+                    anim.startsWith("0.0") || anim == "0" -> "0.0"
+                    anim.startsWith("0.5") -> "0.5"
+                    else -> "1.0"
+                }
+            }
+
+            val loc = LocalizationModule.readCurrentSystemLocale()
+            if (loc.isNotBlank()) _activeLocaleTag.value = loc
+        }
     }
 
     fun clearBanner() {
@@ -80,7 +123,17 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
 
     fun applyLocale(tag: String) {
         runAction {
-            LocalizationModule.applySystemLocale(getApplication(), tag, rollbackStore)
+            val res = LocalizationModule.applySystemLocale(getApplication(), tag, rollbackStore)
+            if (res.ok) _activeLocaleTag.value = tag
+            res
+        }
+    }
+
+    fun applyLocaleToAllApps(tag: String) {
+        runAction {
+            val res = LocalizationModule.applyLocaleToAllUserApps(getApplication(), tag, rollbackStore)
+            if (res.ok) _activeLocaleTag.value = tag
+            res
         }
     }
 
@@ -103,7 +156,11 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applyDns(preset: DnsPreset) {
-        runAction { NetworkModule.applyPrivateDns(preset, rollbackStore) }
+        runAction {
+            val res = NetworkModule.applyPrivateDns(preset, rollbackStore)
+            if (res.ok) _activeDnsId.value = preset.id
+            res
+        }
     }
 
     fun clearCaches() {
@@ -119,11 +176,26 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setAnimationScale(scale: String) {
-        runAction { OptimizationModule.setAnimationScale(scale, rollbackStore) }
+        runAction {
+            val res = OptimizationModule.setAnimationScale(scale, rollbackStore)
+            if (res.ok) _activeAnimScale.value = scale
+            res
+        }
     }
 
     fun resetDisplay() {
         runAction { OptimizationModule.resetDisplayOverrides() }
+    }
+
+    fun activateMode(mode: UsageModePreset) {
+        runAction {
+            val res = ModesModule.activateMode(mode, rollbackStore)
+            if (res.ok) {
+                _activeModeId.value = mode.id
+                modePrefs.edit().putString("active_mode", mode.id).apply()
+            }
+            res
+        }
     }
 
     fun runQuickMaintenance() {
@@ -133,6 +205,7 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
             val cache = OptimizationModule.clearAllCaches()
             val bg = OptimizationModule.killBackgroundProcesses()
             val anim = OptimizationModule.setAnimationScale("0.5", rollbackStore)
+            if (anim.ok) _activeAnimScale.value = "0.5"
             val ok = cache.ok || bg.ok || anim.ok
             val message = when {
                 ok -> "اكتملت الصيانة الشاملة بنجاح."
@@ -149,6 +222,7 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
             )
             _rollbacks.value = rollbackStore.list()
             _diagnostics.value = DiagnosticsEngine.collect(getApplication())
+            syncActiveSettings()
             _busy.value = false
         }
     }
@@ -177,14 +251,6 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun uninstallAppForUser(entry: AppEntry) {
-        runAction {
-            val res = AppManagerModule.uninstallForUser(entry, rollbackStore)
-            loadApps()
-            res
-        }
-    }
-
     fun undoEntry(entry: RollbackEntry) {
         viewModelScope.launch {
             _busy.value = true
@@ -193,6 +259,10 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
                 rollbackStore.remove(entry.id)
                 _rollbacks.value = rollbackStore.list()
                 loadApps()
+                if (entry.category == "modes") {
+                    _activeModeId.value = "normal"
+                    modePrefs.edit().putString("active_mode", "normal").apply()
+                }
                 _statusBanner.value = ModuleActionResult(true, "تم التراجع بنجاح: ${entry.title}")
             } else {
                 _statusBanner.value = ModuleActionResult(
@@ -202,6 +272,7 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             _diagnostics.value = DiagnosticsEngine.collect(getApplication())
+            syncActiveSettings()
             _busy.value = false
         }
     }
@@ -231,6 +302,7 @@ class MizanViewModel(application: Application) : AndroidViewModel(application) {
             _statusBanner.value = res
             _rollbacks.value = rollbackStore.list()
             _diagnostics.value = DiagnosticsEngine.collect(getApplication())
+            syncActiveSettings()
             _busy.value = false
         }
     }

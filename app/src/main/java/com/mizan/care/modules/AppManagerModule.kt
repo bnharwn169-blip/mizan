@@ -3,6 +3,7 @@ package com.mizan.care.modules
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
@@ -171,12 +172,21 @@ object AppManagerModule {
                     isSystem = isSystem,
                     isLaunchable = isLaunchable
                 )
+                val enabledState = try {
+                    pm.getApplicationEnabledSetting(info.packageName)
+                } catch (_: Throwable) {
+                    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                }
+                val isEffectivelyEnabled = info.enabled &&
+                    enabledState != PackageManager.COMPONENT_ENABLED_STATE_DISABLED &&
+                    enabledState != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER &&
+                    enabledState != PackageManager.COMPONENT_ENABLED_STATE_DISABLED_UNTIL_USED
                 AppEntry(
                     packageName = info.packageName,
                     label = label,
                     isSystem = isSystem,
                     isLaunchable = isLaunchable,
-                    isEnabled = info.enabled,
+                    isEnabled = isEffectivelyEnabled,
                     isProtected = protected,
                     isInternalOverlay = isInternalOverlayPackage(info.packageName),
                     category = category,

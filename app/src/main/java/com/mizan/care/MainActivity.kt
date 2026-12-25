@@ -51,6 +51,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -86,6 +87,7 @@ import com.mizan.care.modules.AppCategory
 import com.mizan.care.modules.AppEntry
 import com.mizan.care.modules.AppManagerModule
 import com.mizan.care.modules.LocalizationModule
+import com.mizan.care.modules.ModesModule
 import com.mizan.care.modules.NetworkModule
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -123,7 +125,7 @@ fun MizanRootScreen(vm: MizanViewModel = viewModel()) {
         NavTab("الرئيسية", Icons.Default.Dashboard),
         NavTab("الشبكة", Icons.Default.NetworkCheck),
         NavTab("التعريب", Icons.Default.Language),
-        NavTab("الأداء", Icons.Default.Speed),
+        NavTab("الأوضاع", Icons.Default.Speed),
         NavTab("التطبيقات", Icons.Default.Apps)
     )
     var selectedTab by remember { mutableIntStateOf(0) }
@@ -169,7 +171,14 @@ fun MizanRootScreen(vm: MizanViewModel = viewModel()) {
                         selected = selectedTab == index,
                         onClick = { selectedTab = index },
                         icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label, fontSize = 11.sp) }
+                        label = { Text(tab.label, fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MizanTeal,
+                            selectedTextColor = MizanTeal,
+                            indicatorColor = MizanTealSoft,
+                            unselectedIconColor = MizanMuted,
+                            unselectedTextColor = MizanMuted
+                        )
                     )
                 }
             }
@@ -447,6 +456,7 @@ private fun MetricCard(modifier: Modifier = Modifier, title: String, value: Stri
 @Composable
 private fun NetworkTab(vm: MizanViewModel) {
     val ctx = LocalContext.current
+    val activeDnsId by vm.activeDnsId.collectAsState()
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Card(
@@ -458,18 +468,18 @@ private fun NetworkTab(vm: MizanViewModel) {
                     Text("إصلاح الشبكة السريع", color = MizanText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { vm.refreshCellular() }, modifier = Modifier.weight(1f)) {
-                            Text("إنعاش الشريحة", fontSize = 12.sp)
+                            Text("إنعاش الشريحة", fontSize = 12.sp, maxLines = 1)
                         }
                         Button(onClick = { vm.restartWifi() }, modifier = Modifier.weight(1f)) {
-                            Text("إعادة الواي فاي", fontSize = 12.sp)
+                            Text("إعادة الواي فاي", fontSize = 12.sp, maxLines = 1)
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = { vm.testNetwork() }, modifier = Modifier.weight(1f)) {
-                            Text("فحص Ping", fontSize = 12.sp)
+                            Text("فحص Ping", fontSize = 12.sp, maxLines = 1)
                         }
                         OutlinedButton(onClick = { vm.openRadioInfo(ctx) }, modifier = Modifier.weight(1f)) {
-                            Text("4G / 5G المخفية", fontSize = 12.sp)
+                            Text("4G / 5G المخفية", fontSize = 12.sp, maxLines = 1)
                         }
                     }
                     OutlinedButton(onClick = { vm.openApnSettings(ctx) }, modifier = Modifier.fillMaxWidth()) {
@@ -483,8 +493,11 @@ private fun NetworkTab(vm: MizanViewModel) {
             Text("إعدادات DNS الخاص", color = MizanText, fontWeight = FontWeight.Bold, fontSize = 14.sp)
         }
         items(NetworkModule.dnsPresets) { preset ->
+            val isSelected = activeDnsId == preset.id
             Card(
-                colors = CardDefaults.cardColors(containerColor = MizanSurface),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isSelected) MizanTealSoft else MizanSurface
+                ),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -498,7 +511,11 @@ private fun NetworkTab(vm: MizanViewModel) {
                         Text(preset.label, color = MizanText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         Text(preset.description, color = MizanMuted, fontSize = 11.sp)
                     }
-                    Text("تطبيق", color = MizanTeal, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    if (isSelected) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = "مفعّل", tint = MizanTeal, modifier = Modifier.size(20.dp))
+                    } else {
+                        Text("تطبيق", color = MizanTeal, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
                 }
             }
         }
@@ -528,6 +545,10 @@ private fun NetworkTab(vm: MizanViewModel) {
 @Composable
 private fun LocalizationTab(vm: MizanViewModel) {
     val ctx = LocalContext.current
+    val activeLocale by vm.activeLocaleTag.collectAsState()
+    var selectedTag by remember(activeLocale) {
+        mutableStateOf(activeLocale.ifBlank { "ar-SA" })
+    }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Card(
@@ -538,29 +559,49 @@ private fun LocalizationTab(vm: MizanViewModel) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("التعريب وتفعيل اللغة العربية", color = MizanText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text(
-                        "يمكّن هذا القسم صلاحية CHANGE_CONFIGURATION لتفعيل العربية في الهواتف الأمريكية أو الكورية التي تخفيها. إذا كانت حزمة اللغة محذوفة كلياً من الروم، فستتعرب التطبيقات المدعومة فقط.",
+                        "إذا كانت العربية محذوفة من قوائم الروم نفسها، استخدم زر «تعريب جميع التطبيقات (Android 13+)» بالأسفل ليفرض العربية على واتساب وتليجرام ويوتيوب وتطبيقات جوجل مباشرة حتى بدون دعم الروم.",
                         color = MizanMuted,
                         fontSize = 12.sp
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { vm.grantLocalePermission() }, modifier = Modifier.weight(1f)) {
-                            Text("منح الصلاحية", fontSize = 12.sp)
+                            Text("منح الصلاحية", fontSize = 12.sp, maxLines = 1)
                         }
                         OutlinedButton(onClick = { vm.openLanguageSettings(ctx) }, modifier = Modifier.weight(1f)) {
-                            Text("إعدادات اللغة", fontSize = 12.sp)
+                            Text("إعدادات اللغة", fontSize = 12.sp, maxLines = 1)
                         }
+                    }
+                    Button(
+                        onClick = { vm.applyLocaleToAllApps(selectedTag) },
+                        colors = ButtonDefaults.buttonColors(containerColor = MizanTeal),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            "تعريب جميع التطبيقات ($selectedTag) — Android 13+",
+                            color = Color(0xFF042220),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
                     }
                 }
             }
         }
 
         items(LocalizationModule.presets) { preset ->
+            val isSelected = activeLocale.equals(preset.tag, ignoreCase = true) ||
+                (activeLocale.isBlank() && selectedTag == preset.tag)
             Card(
-                colors = CardDefaults.cardColors(containerColor = MizanSurface),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (isSelected) MizanTealSoft else MizanSurface
+                ),
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { vm.applyLocale(preset.tag) }
+                    .clickable {
+                        selectedTag = preset.tag
+                        vm.applyLocale(preset.tag)
+                    }
             ) {
                 Row(
                     modifier = Modifier.padding(14.dp),
@@ -570,7 +611,11 @@ private fun LocalizationTab(vm: MizanViewModel) {
                         Text(preset.label, color = MizanText, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                         Text("${preset.tag} • ${preset.description}", color = MizanMuted, fontSize = 11.sp)
                     }
-                    Text("تفعيل", color = MizanTeal, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    if (isSelected) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = "مفعّل", tint = MizanTeal, modifier = Modifier.size(20.dp))
+                    } else {
+                        Text("تفعيل", color = MizanTeal, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
                 }
             }
         }
@@ -580,62 +625,151 @@ private fun LocalizationTab(vm: MizanViewModel) {
 
 @Composable
 private fun PerformanceTab(vm: MizanViewModel) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            ActionCard(
-                title = "مسح كاش جميع التطبيقات",
-                description = "ينفّذ pm trim-caches 100G لتحرير مساحة التخزين من الملفات المؤقتة بأمان.",
-                buttonText = "مسح الكاش",
-                onClick = { vm.clearCaches() }
-            )
-        }
-        item {
-            ActionCard(
-                title = "تحسين وتسريع التطبيقات (ART)",
-                description = "يعيد تجميع وتنظيم التطبيقات (bg-dexopt-job) لتقليل التهنيج واستهلاك البطارية بعد التحديثات.",
-                buttonText = "تشغيل التحسين",
-                onClick = { vm.runArtOpt() }
-            )
-        }
-        item {
-            ActionCard(
-                title = "إيقاف العمليات العالقة",
-                description = "ينهي العمليات المؤقتة في الخلفية (am kill-all) لتفريغ الذاكرة العشوائية.",
-                buttonText = "تنظيف الرام",
-                onClick = { vm.killBg() }
-            )
-        }
-        item {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MizanSurface),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
+    val activeAnim by vm.activeAnimScale.collectAsState()
+    val activeModeId by vm.activeModeId.collectAsState()
+    var showModes by remember { mutableStateOf(true) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            Button(
+                onClick = { showModes = true },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (showModes) MizanTeal else MizanSurfaceAlt,
+                    contentColor = if (showModes) Color(0xFF042220) else MizanText
+                ),
+                modifier = Modifier.weight(1f)
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("سرعة الرسوميات والأنيميشن", color = MizanText, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { vm.setAnimationScale("0.5") }, modifier = Modifier.weight(1f)) {
-                            Text("سريع 0.5x")
-                        }
-                        OutlinedButton(onClick = { vm.setAnimationScale("1.0") }, modifier = Modifier.weight(1f)) {
-                            Text("طبيعي 1.0x")
-                        }
-                        OutlinedButton(onClick = { vm.setAnimationScale("0.0") }, modifier = Modifier.weight(1f)) {
-                            Text("فوري 0x")
+                Text("أوضاع الاستخدام (${ModesModule.presets.size})", fontSize = 12.sp, maxLines = 1, softWrap = false)
+            }
+            Button(
+                onClick = { showModes = false },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (!showModes) MizanTeal else MizanSurfaceAlt,
+                    contentColor = if (!showModes) Color(0xFF042220) else MizanText
+                ),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("أدوات الصيانة", fontSize = 12.sp, maxLines = 1, softWrap = false)
+            }
+        }
+
+        if (showModes) {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                items(ModesModule.presets, key = { it.id }) { mode ->
+                    val isSelected = activeModeId == mode.id
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isSelected) MizanTealSoft else MizanSurface
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { vm.activateMode(mode) }
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(mode.title, color = MizanText, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                if (isSelected) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = "مفعّل",
+                                            tint = MizanTeal,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text("مفعّل", color = MizanTeal, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                } else {
+                                    Text("تفعيل", color = MizanTeal, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Text(mode.summary, color = MizanMuted, fontSize = 12.sp)
+                            mode.actions.forEach { act ->
+                                Text("• $act", color = if (isSelected) MizanText else MizanMuted, fontSize = 11.sp)
+                            }
                         }
                     }
                 }
             }
+        } else {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                item {
+                    ActionCard(
+                        title = "مسح كاش جميع التطبيقات",
+                        description = "ينفّذ pm trim-caches 100G لتحرير مساحة التخزين من الملفات المؤقتة بأمان.",
+                        buttonText = "مسح الكاش",
+                        onClick = { vm.clearCaches() }
+                    )
+                }
+                item {
+                    ActionCard(
+                        title = "تحسين وتسريع التطبيقات (ART)",
+                        description = "يعيد تجميع وتنظيم التطبيقات (bg-dexopt-job) لتقليل التهنيج واستهلاك البطارية بعد التحديثات.",
+                        buttonText = "تشغيل التحسين",
+                        onClick = { vm.runArtOpt() }
+                    )
+                }
+                item {
+                    ActionCard(
+                        title = "إيقاف العمليات العالقة",
+                        description = "ينهي العمليات المؤقتة في الخلفية (am kill-all) لتفريغ الذاكرة العشوائية.",
+                        buttonText = "تنظيف الرام",
+                        onClick = { vm.killBg() }
+                    )
+                }
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MizanSurface),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("سرعة الرسوميات والأنيميشن", color = MizanText, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("0.5" to "سريع 0.5x", "1.0" to "طبيعي 1.0x", "0.0" to "فوري 0x").forEach { (value, label) ->
+                                    val selected = activeAnim == value
+                                    Button(
+                                        onClick = { vm.setAnimationScale(value) },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (selected) MizanTeal else MizanSurfaceAlt,
+                                            contentColor = if (selected) Color(0xFF042220) else MizanText
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
+                    ActionCard(
+                        title = "إعادة ضبط أبعاد وكثافة الشاشة",
+                        description = "يصلح مشاكل حجم الشاشة أو DPI المعدّل ويعيدها للوضع المصنعي (wm reset).",
+                        buttonText = "إعادة ضبط",
+                        onClick = { vm.resetDisplay() }
+                    )
+                }
+            }
         }
-        item {
-            ActionCard(
-                title = "إعادة ضبط أبعاد وكثافة الشاشة",
-                description = "يصلح مشاكل حجم الشاشة أو DPI المعدّل ويعيدها للوضع المصنعي (wm reset).",
-                buttonText = "إعادة ضبط",
-                onClick = { vm.resetDisplay() }
-            )
-        }
-        item { Spacer(Modifier.height(12.dp)) }
     }
 }
 

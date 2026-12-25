@@ -101,5 +101,12 @@ class MizanCoreTests {
         )
         assertEquals(com.mizan.care.modules.AppCategory.SYSTEM_CORE, overlayCat)
         assertTrue(overlayProtected)
+        // Every command in all usage modes must pass ShellExecutor safety validation
+        com.mizan.care.modules.ModesModule.presets.forEach { mode ->
+            assertTrue("Mode ${mode.id} has no commands", mode.commands.isNotEmpty())
+            mode.commands.forEach { cmd ->
+                assertTrue("Unsafe command in mode ${mode.id}: $cmd", ShellExecutor.isCommandSafe(cmd))
+            }
+        }
     }
 }

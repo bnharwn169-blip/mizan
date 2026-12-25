@@ -50,13 +50,13 @@ jobs:
       - name: Rename APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/Mizan-v1.1.0.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/Mizan-v1.2.0.apk
 
       - name: Upload Mizan APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Mizan-APK
-          path: dist/Mizan-v1.1.0.apk
+          path: dist/Mizan-v1.2.0.apk
           retention-days: 30
 
       - name: Publish latest GitHub Release
@@ -64,13 +64,13 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: "Mizan v1.1.0 — Latest APK"
+          name: "Mizan v1.2.0 — Latest APK"
           body: |
-            Smart Apps tab redesign: real app icons, Arabic bloatware classifier, filter chips, hidden internal overlays, clean single-line buttons, and disable confirmation dialog.
+            Adds 8 one-tap Usage Modes (Gaming, Ultra Battery, Sleep Grayscale, Work/Focus, Driving, Cinema, Privacy Shield, Normal Restore), Android 13+ Per-App Arabization (works even when Arabic is missing from ROM), live active-selection indicators (DNS, Animation, Locale, Bottom Nav, Mode), and real enabled/disabled state refresh.
             ```
             ${{ steps.lint.outputs.lint_summary }}
             ```
-          files: dist/Mizan-v1.1.0.apk
+          files: dist/Mizan-v1.2.0.apk
           make_latest: "true"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -2,6 +2,8 @@ package com.mizan.care.modules
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import com.mizan.care.core.PrivilegeManager
 import com.mizan.care.core.RollbackStore
@@ -29,6 +31,12 @@ object LocalizationModule {
         LocalePreset("ar", "العربية (عامة)", "لغة عربية قياسية لجميع التطبيقات"),
         LocalePreset("en-US", "English (US)", "استعادة اللغة الإنجليزية الافتراضية")
     )
+
+    suspend fun readCurrentSystemLocale(): String {
+        if (!PrivilegeManager.isShellAvailable()) return ""
+        val res = ShellExecutor.run("settings get system system_locales", 4L)
+        return res.stdout.takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+    }
 
     suspend fun grantChangeConfiguration(context: Context): ModuleActionResult {
         if (!PrivilegeManager.isShellAvailable()) {
@@ -62,7 +70,6 @@ object LocalizationModule {
             )
         }
 
-        // Save previous locale for rollback
         val prevRes = ShellExecutor.run("settings get system system_locales", 5L)
         val previousLocale = prevRes.stdout.takeIf { it.isNotBlank() && it != "null" } ?: "en-US"
 
@@ -73,7 +80,7 @@ object LocalizationModule {
             return ModuleActionResult(
                 ok = false,
                 message = "لم يسمح الروم بتعديل لغة النظام مباشرة.",
-                detail = setRes.stderr.ifBlank { "قد تكون حزمة اللغة العربية غير مضمّنة في هذا الروم." }
+                detail = setRes.stderr.ifBlank { "استخدم خيار «تعريب جميع التطبيقات» بالأسفل كبديل فعّال." }
             )
         }
 
@@ -85,7 +92,69 @@ object LocalizationModule {
 
         return ModuleActionResult(
             ok = true,
-            message = "تم تطبيق اللغة ($localeTag). أعد تشغيل الهاتف لتحديث جميع التطبيقات والواجهات."
+            message = "تم تطبيق اللغة ($localeTag). أعد تشغيل الهاتف أو استخدم «تعريب جميع التطبيقات» للتطبيقات فوراً."
+        )
+    }
+
+    /**
+     * Forces Arabic (or selected locale) on every installed user app via Android 13+ Per-App Locale API.
+     * Works even when the ROM itself stripped Arabic out of System Settings!
+     */
+    suspend fun applyLocaleToAllUserApps(
+        context: Context,
+        localeTag: String,
+        rollbackStore: RollbackStore
+    ): ModuleActionResult {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return ModuleActionResult(
+                ok = false,
+                message = "ميزة تعريب التطبيقات منفردةً تتطلب أندرويد 13 أو أحدث."
+            )
+        }
+        if (!PrivilegeManager.isShellAvailable()) {
+            return ModuleActionResult(
+                ok = false,
+                message = "يلزم تفعيل Shizuku لتعريب جميع التطبيقات."
+            )
+        }
+
+        val userApps = AppManagerModule.listInstalledApps(context)
+            .filter { !it.isSystem && !it.isProtected && it.isEnabled }
+            .map { it.packageName }
+
+        if (userApps.isEmpty()) {
+            return ModuleActionResult(false, "لم يتم العثور على تطبيقات مستخدم لتعريبها.")
+        }
+
+        var succeeded = 0
+        val failedSamples = mutableListOf<String>()
+        for (pkg in userApps) {
+            val res = ShellExecutor.run("cmd locale set-app-locales $pkg --locales $localeTag", 5L)
+            if (res.ok) {
+                succeeded++
+            } else if (failedSamples.size < 2) {
+                failedSamples.add(pkg)
+            }
+        }
+
+        if (succeeded > 0) {
+            rollbackStore.record(
+                title = "تعريب $succeeded تطبيق إلى $localeTag",
+                undoCommand = userApps.joinToString(" && ") {
+                    "cmd locale set-app-locales $it --locales \"\""
+                },
+                category = "locale"
+            )
+        }
+
+        return ModuleActionResult(
+            ok = succeeded > 0,
+            message = if (succeeded > 0) {
+                "تم تعريب $succeeded من أصل ${userApps.size} تطبيق إلى ($localeTag) حتى لو كانت العربية محذوفة من الروم."
+            } else {
+                "تعذر فرض اللغة على التطبيقات في هذا الروم."
+            },
+            detail = if (failedSamples.isNotEmpty()) "تطبيقات لم تقبل التغيير: ${failedSamples.joinToString(", ")}" else ""
         )
     }
 
@@ -94,6 +163,20 @@ object LocalizationModule {
             val intent = Intent(Settings.ACTION_LOCALE_SETTINGS).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
+            context.startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun openAppInfoForLocale(context: Context, packageName: String): Boolean {
+        return try {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Intent(Settings.ACTION_APP_LOCALE_SETTINGS, Uri.parse("package:$packageName"))
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+            }.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
             true
         } catch (_: Throwable) {
