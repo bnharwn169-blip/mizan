@@ -3,11 +3,13 @@ package com.mizan.care
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,10 +19,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
@@ -33,22 +37,25 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -57,23 +64,31 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mizan.care.core.PrivilegeMode
+import com.mizan.care.modules.AppCategory
+import com.mizan.care.modules.AppEntry
+import com.mizan.care.modules.AppManagerModule
 import com.mizan.care.modules.LocalizationModule
 import com.mizan.care.modules.NetworkModule
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.mizan.care.ui.MizanViewModel
 import com.mizan.care.ui.theme.MizanAmber
 import com.mizan.care.ui.theme.MizanBg
@@ -644,36 +659,92 @@ private fun ActionCard(title: String, description: String, buttonText: String, o
     }
 }
 
+private enum class AppFilterTab(val label: String) {
+    BLOATWARE("آمنة للتعطيل"),
+    USER("تطبيقاتي"),
+    OPTIONAL("نظام اختياري"),
+    DISABLED("المعطّلة"),
+    ALL("الكل (متقدم)")
+}
+
 @Composable
 private fun AppsAndRollbackTab(vm: MizanViewModel) {
+    val ctx = LocalContext.current
     val apps by vm.apps.collectAsState()
     val rollbacks by vm.rollbacks.collectAsState()
     var showRollback by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
+    var activeFilter by remember { mutableStateOf(AppFilterTab.USER) }
+    var confirmDisable by remember { mutableStateOf<AppEntry?>(null) }
 
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val bloatCount = remember(apps) { apps.count { it.category == AppCategory.BLOATWARE_SAFE } }
+    val hiddenCoreCount = remember(apps) { apps.count { it.category == AppCategory.SYSTEM_CORE } }
+    val visibleCount = remember(apps) { apps.size - hiddenCoreCount }
+
+    confirmDisable?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmDisable = null },
+            containerColor = MizanSurface,
+            title = {
+                Text("تأكيد تعطيل ${target.label}", color = MizanText, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(target.noteAr, color = MizanTeal, fontSize = 13.sp)
+                    Text(
+                        "سيتم تعطيل التطبيق للمستخدم الحالي فقط بدون حذف بياناته، ويمكنك استرجاعه بضغطة واحدة من خانة «التراجع».",
+                        color = MizanMuted,
+                        fontSize = 12.sp
+                    )
+                    Text(target.packageName, color = MizanMuted, fontSize = 10.sp)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        vm.disableApp(target)
+                        confirmDisable = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MizanAmber)
+                ) {
+                    Text("تعطيل الآن", color = Color(0xFF1F1600), maxLines = 1)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDisable = null }) {
+                    Text("إلغاء", color = MizanMuted, maxLines = 1)
+                }
+            }
+        )
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Button(
                 onClick = { showRollback = false },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (!showRollback) MizanTeal else MizanSurfaceAlt
+                    containerColor = if (!showRollback) MizanTeal else MizanSurfaceAlt,
+                    contentColor = if (!showRollback) Color(0xFF042220) else MizanText
                 ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("التطبيقات (${apps.size})")
+                Text("التطبيقات ($visibleCount)", maxLines = 1, softWrap = false, fontSize = 12.sp)
             }
             Button(
                 onClick = { showRollback = true },
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (showRollback) MizanTeal else MizanSurfaceAlt
+                    containerColor = if (showRollback) MizanTeal else MizanSurfaceAlt,
+                    contentColor = if (showRollback) Color(0xFF042220) else MizanText
                 ),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("التراجع (${rollbacks.size})")
+                Text("التراجع (${rollbacks.size})", maxLines = 1, softWrap = false, fontSize = 12.sp)
             }
         }
 
@@ -698,8 +769,11 @@ private fun AppsAndRollbackTab(vm: MizanViewModel) {
                                     Text(entry.title, color = MizanText, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                                     Text(entry.category, color = MizanMuted, fontSize = 11.sp)
                                 }
-                                Button(onClick = { vm.undoEntry(entry) }) {
-                                    Text("تراجع", fontSize = 11.sp)
+                                Button(
+                                    onClick = { vm.undoEntry(entry) },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                ) {
+                                    Text("تراجع", fontSize = 11.sp, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -707,54 +781,230 @@ private fun AppsAndRollbackTab(vm: MizanViewModel) {
                 }
             }
         } else {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(AppFilterTab.entries) { tab ->
+                    val label = if (tab == AppFilterTab.BLOATWARE && bloatCount > 0) {
+                        "${tab.label} ($bloatCount)"
+                    } else {
+                        tab.label
+                    }
+                    FilterChip(
+                        selected = activeFilter == tab,
+                        onClick = { activeFilter = tab },
+                        label = { Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MizanTealSoft,
+                            selectedLabelColor = MizanTeal,
+                            containerColor = MizanSurface,
+                            labelColor = MizanMuted
+                        )
+                    )
+                }
+            }
+
+            if (activeFilter != AppFilterTab.ALL && hiddenCoreCount > 0) {
+                Text(
+                    "تم إخفاء $hiddenCoreCount حزمة نظام داخلية ومحمية تلقائياً لتجنب الارتباك والأعطال.",
+                    color = MizanMuted,
+                    fontSize = 11.sp
+                )
+            }
+
             OutlinedTextField(
                 value = search,
                 onValueChange = { search = it },
-                placeholder = { Text("ابحث عن اسم أو حزمة تطبيق...") },
+                placeholder = { Text("ابحث بالاسم أو الحزمة...", fontSize = 13.sp) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
-            val filtered = apps.filter {
-                search.isBlank() ||
-                    it.label.contains(search, ignoreCase = true) ||
-                    it.packageName.contains(search, ignoreCase = true)
+
+            val filtered = remember(apps, activeFilter, search) {
+                apps.filter { app ->
+                    val matchesTab = when (activeFilter) {
+                        AppFilterTab.BLOATWARE -> app.category == AppCategory.BLOATWARE_SAFE
+                        AppFilterTab.USER -> app.category == AppCategory.USER_APP
+                        AppFilterTab.OPTIONAL -> app.category == AppCategory.SYSTEM_OPTIONAL
+                        AppFilterTab.DISABLED -> !app.isEnabled
+                        AppFilterTab.ALL -> true
+                    }
+                    val matchesSearch = search.isBlank() ||
+                        app.label.contains(search, ignoreCase = true) ||
+                        app.packageName.contains(search, ignoreCase = true)
+                    matchesTab && matchesSearch
+                }
             }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(filtered.take(100), key = { it.packageName }) { app ->
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MizanSurface),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+
+            if (filtered.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text("لا توجد تطبيقات ضمن هذا التصنيف حالياً.", color = MizanMuted, fontSize = 13.sp)
+                }
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 12.dp)
+                ) {
+                    items(filtered.take(120), key = { it.packageName }) { app ->
+                        AppRowCard(
+                            app = app,
+                            onStop = { vm.forceStop(app.packageName) },
+                            onRestrictBattery = { vm.restrictBattery(app.packageName) },
+                            onDisableRequest = { confirmDisable = app },
+                            onEnable = { vm.enableApp(app.packageName) },
+                            ctx = ctx
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppRowCard(
+    app: AppEntry,
+    onStop: () -> Unit,
+    onRestrictBattery: () -> Unit,
+    onDisableRequest: () -> Unit,
+    onEnable: () -> Unit,
+    ctx: android.content.Context
+) {
+    val iconBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = app.packageName) {
+        value = withContext(Dispatchers.IO) {
+            AppManagerModule.loadAppIconBitmap(ctx, app.packageName, 96)
+        }
+    }
+
+    val (badgeBg, badgeFg) = when (app.category) {
+        AppCategory.BLOATWARE_SAFE -> MizanTealSoft to MizanTeal
+        AppCategory.USER_APP -> Color(0xFF1A2A3F) to Color(0xFF8EC5FF)
+        AppCategory.SYSTEM_OPTIONAL -> Color(0xFF3A2D14) to MizanAmber
+        AppCategory.SYSTEM_CORE -> MizanSurfaceAlt to MizanMuted
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MizanSurface),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MizanSurfaceAlt),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val bmp = iconBitmap
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp,
+                            contentDescription = app.label,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.Android,
+                            contentDescription = null,
+                            tint = MizanMuted,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(app.label, color = MizanText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                    Text(app.packageName, color = MizanMuted, fontSize = 10.sp)
-                                }
-                                if (app.isProtected) {
-                                    Text("محمي", color = MizanTeal, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                            if (!app.isProtected) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    OutlinedButton(onClick = { vm.forceStop(app.packageName) }) {
-                                        Text("إيقاف", fontSize = 11.sp)
-                                    }
-                                    OutlinedButton(onClick = { vm.restrictBattery(app.packageName) }) {
-                                        Text("تقييد بطارية", fontSize = 11.sp)
-                                    }
-                                    if (app.isEnabled) {
-                                        OutlinedButton(onClick = { vm.disableApp(app) }) {
-                                            Text("تعطيل", fontSize = 11.sp, color = MizanAmber)
-                                        }
-                                    } else {
-                                        Button(onClick = { vm.enableApp(app.packageName) }) {
-                                            Text("تفعيل", fontSize = 11.sp)
-                                        }
-                                    }
-                                }
-                            }
+                        Text(
+                            app.label,
+                            color = MizanText,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(badgeBg)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                app.category.labelAr,
+                                color = badgeFg,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    Text(
+                        app.noteAr,
+                        color = MizanMuted,
+                        fontSize = 11.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        app.packageName,
+                        color = MizanMuted.copy(alpha = 0.65f),
+                        fontSize = 9.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (!app.isProtected) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onStop,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                    ) {
+                        Text("إيقاف", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(
+                        onClick = onRestrictBattery,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                    ) {
+                        Text("تقييد بطارية", fontSize = 10.sp, maxLines = 1, softWrap = false)
+                    }
+                    if (app.isEnabled) {
+                        OutlinedButton(
+                            onClick = onDisableRequest,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                        ) {
+                            Text("تعطيل", fontSize = 11.sp, color = MizanAmber, maxLines = 1, softWrap = false)
+                        }
+                    } else {
+                        Button(
+                            onClick = onEnable,
+                            colors = ButtonDefaults.buttonColors(containerColor = MizanTeal),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                        ) {
+                            Text("تفعيل", fontSize = 11.sp, color = Color(0xFF042220), maxLines = 1, softWrap = false)
                         }
                     }
                 }

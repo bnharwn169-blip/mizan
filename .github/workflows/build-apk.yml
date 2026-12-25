@@ -38,13 +38,13 @@ jobs:
       - name: Rename APK
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk dist/Mizan-v1.0.1.apk
+          cp app/build/outputs/apk/debug/app-debug.apk dist/Mizan-v1.1.0.apk
 
       - name: Upload Mizan APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Mizan-APK
-          path: dist/Mizan-v1.0.1.apk
+          path: dist/Mizan-v1.1.0.apk
           retention-days: 30
 
       - name: Publish latest GitHub Release
@@ -52,9 +52,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: "Mizan v1.0.1 — Latest APK"
-          body: "Fixes Shizuku UserService execution (replaces deprecated newProcess reflection) and improves real error diagnostics."
-          files: dist/Mizan-v1.0.1.apk
+          name: "Mizan v1.1.0 — Latest APK"
+          body: "Smart Apps tab redesign: real app icons, Arabic bloatware classifier, filter chips, hidden internal overlays, clean single-line buttons, and disable confirmation dialog."
+          files: dist/Mizan-v1.1.0.apk
           make_latest: "true"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -86,5 +86,20 @@ class MizanCoreTests {
         assertTrue(AppManagerModule.isProtectedPackage("com.mizan.care"))
         assertTrue(AppManagerModule.isProtectedPackage("moe.shizuku.privileged.api"))
         assertFalse(AppManagerModule.isProtectedPackage("com.facebook.katana"))
+        assertTrue(AppManagerModule.isInternalOverlayPackage("com.android.theme.icon.rounded.overlay"))
+        val (bloatCat, bloatProtected, _) = AppManagerModule.classifyApp(
+            packageName = "com.facebook.services",
+            isSystem = true,
+            isLaunchable = false
+        )
+        assertEquals(com.mizan.care.modules.AppCategory.BLOATWARE_SAFE, bloatCat)
+        assertFalse(bloatProtected)
+        val (overlayCat, overlayProtected, _) = AppManagerModule.classifyApp(
+            packageName = "com.samsung.android.smartmirroring.rro",
+            isSystem = true,
+            isLaunchable = false
+        )
+        assertEquals(com.mizan.care.modules.AppCategory.SYSTEM_CORE, overlayCat)
+        assertTrue(overlayProtected)
     }
 }
