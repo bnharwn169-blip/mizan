@@ -1,0 +1,28 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="80dp"
+    android:height="80dp"
+    android:viewportWidth="80"
+    android:viewportHeight="80">
+    <!-- Status antenna dot -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M40,7A4,4 0 1,1 40,15A4,4 0 1,1 40,7Z" />
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M38.2,13h3.6v8h-3.6z" />
+    <!-- Pure borderless friendly robot head -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M16,39C16,26.85 25.85,19 40,19C54.15,19 64,26.85 64,39C64,52.5 54.5,60 40,60C25.5,60 16,52.5 16,39Z" />
+    <!-- Inner dark visor -->
+    <path
+        android:fillColor="#0B1117"
+        android:pathData="M33.5,30h13a9.5,9.5 0 0,1 9.5,9.5a9.5,9.5 0 0,1 -9.5,9.5h-13a9.5,9.5 0 0,1 -9.5,-9.5a9.5,9.5 0 0,1 9.5,-9.5z" />
+    <!-- Glowing expressive eyes -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M33,35.9A3.6,3.6 0 1,1 33,43.1A3.6,3.6 0 1,1 33,35.9Z" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M47,35.9A3.6,3.6 0 1,1 47,43.1A3.6,3.6 0 1,1 47,35.9Z" />
+</vector>

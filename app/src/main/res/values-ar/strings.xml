@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">يزن</string>
+    <string name="accessibility_service_description">يستخدمه يزن لقراءة الشاشة وتنفيذ الأوامر والمهام التي تطلبها بأمان بدون روت.</string>
+    <string name="nav_ai_chat">يزن</string>
+    <string name="nav_toolbox">الأدوات</string>
+    <string name="nav_settings">الإعدادات</string>
+    <string name="nav_adb_commands">Wireless ADB والأذونات</string>
+    <string name="nav_tool_permissions">صلاحيات الأدوات</string>
+    <string name="nav_terminal">الطرفية</string>
+    <string name="nav_memory_base">الذاكرة</string>
+    <string name="nav_packages">الحزم والمهارات</string>
+    <string name="nav_about">حول يزن</string>
+    <string name="yazan_wake_notification_title">يزن مستعد</string>
+    <string name="yazan_wake_notification_text">قل «يزن» للحديث • اسحب للتحكم السريع</string>
+    <string name="yazan_action_stop">توقف فوري</string>
+    <string name="yazan_action_safe_mode">وضع آمن</string>
+    <string name="yazan_bubble_talk">تحدث الآن</string>
+    <string name="yazan_bubble_hide">اذهب (إخفاء)</string>
+    <string name="yazan_models_title">النماذج والمفاتيح</string>
+    <string name="yazan_models_local_free">نموذج محلي (اختيارك الحر)</string>
+    <string name="yazan_models_pick_gguf">اختيار ملف .gguf من الجهاز</string>
+    <string name="yazan_models_add_hf">إضافة رابط Hugging Face</string>
+    <string name="yazan_reader_title">قارئ الكتب والـ PDF</string>
+    <string name="yazan_dubbing_title">الدبلجة العربية</string>
+    <string name="yazan_maintenance_title">الصيانة الخفيفة</string>
+    <string name="yazan_doctor_title">تشخيص يزن الذاتي</string>
+</resources>
