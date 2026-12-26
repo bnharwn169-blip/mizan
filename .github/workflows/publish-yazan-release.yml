@@ -1,0 +1,48 @@
+name: Publish Yazan Direct Release Link
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/publish-yazan-release.yml
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    name: Publish Yazan-v1.0.0.apk to GitHub Releases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download built Yazan-APK-2 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Yazan-APK-2
+          run-id: 51993459266
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: downloaded
+
+      - name: Prepare direct APK file
+        run: |
+          mkdir -p dist
+          APK="$(find downloaded -name '*.apk' | head -n 1)"
+          test -n "$APK"
+          ls -lh "$APK"
+          cp "$APK" dist/Yazan-v1.0.0.apk
+
+      - name: Publish public GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: yazan-latest
+          name: "Yazan v1.0.0 — Direct APK"
+          body: |
+            نسخة **يزن (Yazan) v1.0.0** — المبنية على Operit 1 بواجهة v2 الهادئة وشعار الروبوت بلا حواف.
+            - `com.yazan.ai.debug` (Android 8.0+ / arm64-v8a — Samsung Galaxy S24 FE)
+            - نسخة المعاينة الأولى (debug).
+          files: dist/Yazan-v1.0.0.apk
+          make_latest: "true"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

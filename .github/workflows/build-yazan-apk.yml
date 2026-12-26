@@ -13,9 +13,11 @@ on:
           - assembleRelease
   push:
     branches: [main]
+    paths-ignore:
+      - .github/workflows/publish-yazan-release.yml
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   JAVA_VERSION: '21'
@@ -162,3 +164,23 @@ jobs:
           name: Yazan-APK-${{ github.run_number }}
           path: app/build/outputs/apk/**/*.apk
           retention-days: 30
+
+      - name: Publish Yazan Direct Release APK
+        if: success()
+        shell: bash
+        run: |
+          mkdir -p dist
+          APK="$(find app/build/outputs/apk -name '*.apk' | head -n 1)"
+          test -n "$APK"
+          cp "$APK" dist/Yazan-v1.0.0.apk
+
+      - name: Create/Update GitHub Release
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: yazan-latest
+          name: "Yazan v1.0.0 — Direct APK"
+          files: dist/Yazan-v1.0.0.apk
+          make_latest: "true"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
