@@ -93,13 +93,31 @@ jobs:
             echo "RELEASE_KEY_PASSWORD=$YAZAN_KEY_PASSWORD"
           } >> local.properties
 
+      - name: Cache manual Android deps
+        id: cache-manual-deps
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.MANUAL_DEPS_DIR }}
+          key: yazan-manual-deps-${{ runner.os }}-${{ hashFiles('ci/script/download_android_dependencies.sh', 'ci/script/prepare_android_dependencies.py') }}
+
       - name: Download & prepare Android dependencies
         run: |
-          bash ci/script/download_android_dependencies.sh full "$MANUAL_DEPS_DIR"
+          if [ "${{ steps.cache-manual-deps.outputs.cache-hit }}" != "true" ]; then
+            bash ci/script/download_android_dependencies.sh full "$MANUAL_DEPS_DIR"
+          fi
           python3 ci/script/prepare_android_dependencies.py \
             --profile full \
             --archives "$MANUAL_DEPS_DIR" \
             --repository "$GITHUB_WORKSPACE"
+
+      - name: Cache native ripgrep
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            tools/native_ripgrep/target
+          key: yazan-ripgrep-arm64-${{ runner.os }}-${{ env.ANDROID_NDK_VERSION }}-${{ env.RUST_VERSION }}-${{ hashFiles('tools/native_ripgrep/Cargo.lock') }}
 
       - name: Build native ripgrep
         run: |
