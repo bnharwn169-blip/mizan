@@ -172,20 +172,22 @@ jobs:
           mkdir -p dist
           APK="$(find app/build/outputs/apk -name '*.apk' | head -n 1)"
           test -n "$APK"
-          cp "$APK" dist/Yazan-v1.1.1.apk
+          cp "$APK" dist/Yazan-v1.2.0.apk
 
       - name: Create/Update GitHub Release
         if: success()
         uses: softprops/action-gh-release@v2
         with:
           tag_name: yazan-latest
-          name: "Yazan v1.1.1 — Easy Connect + Inline Voice"
+          name: "Yazan v1.2.0 — 5-Loop Audited Build"
           body: |
-            تحديث **Yazan v1.1.1**:
-            - ربط فوري بلمسة واحدة («لصق المفتاح وربط تلقائي ⚡»): يتعرّف تلقائياً على المزود (`DeepSeek / OpenRouter / Groq / Gemini / OpenAI / Claude`) ويختبره ويحفظه فوراً.
-            - جلب قائمة النماذج الحية (`/models`) من كل مزود بلمسة واحدة.
-            - محرك صوت مباشر مدمج (`SpeechRecognizer`) بدون نوافذ مزعجة + رد صوتي تلقائي + تشخيص عربي دقيق + فحص `SpeechRecognizer` في `Yazan Doctor`.
-          files: dist/Yazan-v1.1.1.apk
+            تحديث **Yazan v1.2.0** بعد **5 حلقات مراجعة وتصحيح واختبار**:
+            - إضافة `YazanAccessibilityService` مدمجة داخل APK الرئيسي (تظهر مباشرة باسم «يزن» بدون تثبيت `accessibility.apk` منفصل) مع أدوات `read_screen / click_text / type_text / tap_coordinates / global_action` وحجب كلمات المرور تلقائياً.
+            - ربط فوري بلمسة واحدة («لصق المفتاح وربط تلقائي ⚡») + جلب النماذج الحية `/models` + معالجة `reasoning_content` لـ DeepSeek Reasoner.
+            - حذف تلقائي لأي ملف `.gguf` ناقص عند فشل الاستيراد + إعدادات `S24 FE 8GB RAM` آمنة + `@Volatile` thread safety.
+            - تحديث تلقائي لحالة الأذونات لحظياً عند العودة من الإعدادات (`ON_RESUME`) + إصلاح `LocalLifecycleOwner` لـ Lifecycle 2.7.0.
+            - حزمة اختبارات وحدة حقيقية `YazanCoreTests.kt` (8 اختبارات شاملة).
+          files: dist/Yazan-v1.2.0.apk
           make_latest: "true"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

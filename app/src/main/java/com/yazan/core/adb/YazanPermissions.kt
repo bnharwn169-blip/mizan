@@ -55,7 +55,9 @@ object YazanPermissions {
             writeSecureSettings = ContextCompat.checkSelfPermission(app, Manifest.permission.WRITE_SECURE_SETTINGS) ==
                 PackageManager.PERMISSION_GRANTED,
             notificationListenerGranted = enabledListeners.contains(app.packageName),
-            accessibilityGranted = enabledA11y.contains(app.packageName),
+            accessibilityGranted = com.yazan.core.accessibility.YazanAccessibilityService.isConnected() ||
+                enabledA11y.contains(app.packageName) ||
+                enabledA11y.contains("com.ai.assistance.operit.provider"),
         )
     }
 

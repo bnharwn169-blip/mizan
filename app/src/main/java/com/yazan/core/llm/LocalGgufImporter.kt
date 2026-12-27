@@ -59,31 +59,39 @@ object LocalGgufImporter {
                 ?: error("تعذّر قراءة ملف GGUF من المسار المختار")
 
             var copied = 0L
-            input.use { src ->
-                FileOutputStream(dest).use { dst ->
-                    val buffer = ByteArray(1024 * 256)
-                    var lastPercent = -1
-                    while (true) {
-                        val read = src.read(buffer)
-                        if (read < 0) break
-                        dst.write(buffer, 0, read)
-                        copied += read
-                        if (totalExpected > 0) {
-                            val pct = ((copied * 100L) / totalExpected).toInt().coerceIn(5, 99)
-                            if (pct != lastPercent) {
-                                lastPercent = pct
-                                YazanStateBus.upsertBackgroundTask(
-                                    BackgroundTaskStatus(
-                                        taskId,
-                                        "استيراد $safeName",
-                                        pct,
-                                        "${copied / (1024 * 1024)} MB / ${totalExpected / (1024 * 1024)} MB",
+            try {
+                input.use { src ->
+                    FileOutputStream(dest).use { dst ->
+                        val buffer = ByteArray(1024 * 256)
+                        var lastPercent = -1
+                        while (true) {
+                            val read = src.read(buffer)
+                            if (read < 0) break
+                            dst.write(buffer, 0, read)
+                            copied += read
+                            if (totalExpected > 0) {
+                                val pct = ((copied * 100L) / totalExpected).toInt().coerceIn(5, 99)
+                                if (pct != lastPercent) {
+                                    lastPercent = pct
+                                    YazanStateBus.upsertBackgroundTask(
+                                        BackgroundTaskStatus(
+                                            taskId,
+                                            "استيراد $safeName",
+                                            pct,
+                                            "${copied / (1024 * 1024)} MB / ${totalExpected / (1024 * 1024)} MB",
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
                     }
                 }
+                if (copied <= 0L || !dest.exists() || dest.length() <= 0L) {
+                    error("الملف المنسوخ فارغ — تأكد من صلاحية التخزين وسلامة ملف .gguf")
+                }
+            } catch (err: Throwable) {
+                runCatching { if (dest.exists()) dest.delete() }
+                throw err
             }
 
             YazanStateBus.upsertBackgroundTask(

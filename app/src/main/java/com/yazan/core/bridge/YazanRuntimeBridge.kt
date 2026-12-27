@@ -68,10 +68,10 @@ class YazanRuntimeBridge(context: Context) {
     private var activeJob: Job? = null
     private var idleUnloadJob: Job? = null
     private var eventCollectorJob: Job? = null
-    private var activeLlamaProvider: LlamaProvider? = null
-    private var activeLlamaModelName: String? = null
-    private var pendingCommandAfterConfirm: String? = null
-    private var speakNextReply = false
+    @Volatile private var activeLlamaProvider: LlamaProvider? = null
+    @Volatile private var activeLlamaModelName: String? = null
+    @Volatile private var pendingCommandAfterConfirm: String? = null
+    @Volatile private var speakNextReply = false
 
     fun start() {
         AndroidShellExecutor.setContext(appContext)
@@ -336,6 +336,16 @@ class YazanRuntimeBridge(context: Context) {
             }
             lower.contains("رام") || lower.contains("ذاكرة الجهاز") || lower.contains("meminfo") -> {
                 runShellDirect(MaintenanceTools.MEMORY_SUMMARY, "ملخص الذاكرة:")
+                return
+            }
+            lower.contains("اقرأ الشاشة") || lower.contains("ماذا على الشاشة") || lower == "read screen" -> {
+                val svc = com.yazan.core.accessibility.YazanAccessibilityService.instance
+                if (svc == null) {
+                    postAssistantMessage("فعّل خدمة «يزن» في إعدادات إمكانية الوصول (Accessibility) لأقرأ الشاشة مباشرة.", meta = "Accessibility", isError = true)
+                } else {
+                    val summary = svc.dumpScreenSummary()
+                    postAssistantMessage(summary, meta = "قراءة الشاشة")
+                }
                 return
             }
         }

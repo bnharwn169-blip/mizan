@@ -144,6 +144,12 @@ object YazanCloudClient {
                         if (content.isNotEmpty() && content != "null") {
                             fullText.append(content)
                             onChunk(content)
+                        } else {
+                            // DeepSeek Reasoner / thinking models stream reasoning_content before final answer
+                            val reasoning = delta.optString("reasoning_content", "")
+                            if (reasoning.isNotEmpty() && reasoning != "null" && fullText.isEmpty()) {
+                                // Keep connection active; final content follows cleanly
+                            }
                         }
 
                         val tcArray = delta.optJSONArray("tool_calls")

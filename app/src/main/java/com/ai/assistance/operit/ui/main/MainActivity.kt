@@ -530,6 +530,13 @@ class MainActivity : ComponentActivity() {
     }
 
 
+    override fun onResume() {
+        super.onResume()
+        if (::yazanBridge.isInitialized) {
+            yazanBridge.refreshLiveStatuses()
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         AppLogger.d(TAG, "onDestroy called")

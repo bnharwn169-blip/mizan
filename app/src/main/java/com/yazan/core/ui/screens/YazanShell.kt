@@ -46,7 +46,11 @@ import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -263,7 +267,12 @@ fun YazanShell(
                                 },
                                 onPickLocalGguf = onPickLocalGguf,
                                 onTestApiKey = onTestApiKey,
-                                onQuickConnectClipboard = onQuickConnectClipboard,
+                                onQuickConnectClipboard = { cb ->
+                                    onQuickConnectClipboard { msg, ok ->
+                                        if (ok) settings = config.load()
+                                        cb(msg, ok)
+                                    }
+                                },
                                 onFetchModelsForKey = onFetchModelsForKey,
                                 onTryLocalNow = {
                                     subRoute = YazanSubRoute.NONE
@@ -877,7 +886,12 @@ private fun ModelsSubScreen(
                     Button(
                         onClick = {
                             quickStatus = "جارٍ الكشف والاختبار..."
-                            onQuickConnectClipboard { msg, _ -> quickStatus = msg }
+                            onQuickConnectClipboard { msg, ok ->
+                                quickStatus = msg
+                                if (ok) {
+                                    // Reload handled by parent callback too
+                                }
+                            }
                         },
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
@@ -1188,8 +1202,19 @@ private fun AdbSubScreen(
     onOpenFullOperit: () -> Unit,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val state by YazanStateBus.state.collectAsState()
     var snap by remember { mutableStateOf(YazanPermissions.snapshot(context)) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                snap = YazanPermissions.snapshot(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),

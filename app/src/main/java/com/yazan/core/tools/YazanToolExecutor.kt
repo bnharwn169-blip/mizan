@@ -8,6 +8,7 @@ import android.app.ActivityManager
 import com.ai.assistance.operit.core.tools.system.AndroidShellExecutor
 import com.ai.assistance.operit.core.tools.system.shell.ShellExecutorFactory
 import com.ai.assistance.operit.services.notification.OperitNotificationStore
+import com.yazan.core.accessibility.YazanAccessibilityService
 import com.yazan.core.llm.YazanToolCall
 import com.yazan.core.safety.DryRunConfirm
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +78,47 @@ object YazanToolExecutor {
             properties = JSONObject(),
             required = emptyList(),
         ))
+        put(functionTool(
+            name = "read_screen",
+            description = "Read visible text and clickable buttons on the current Android screen via built-in AccessibilityService (automatically redacts password screens).",
+            properties = JSONObject(),
+            required = emptyList(),
+        ))
+        put(functionTool(
+            name = "click_text",
+            description = "Click a visible UI button/element by its label text using built-in AccessibilityService.",
+            properties = JSONObject().put(
+                "text",
+                JSONObject().put("type", "string").put("description", "Visible button or label text to click"),
+            ),
+            required = listOf("text"),
+        ))
+        put(functionTool(
+            name = "type_text",
+            description = "Type text into the currently focused input field via built-in AccessibilityService.",
+            properties = JSONObject().put(
+                "text",
+                JSONObject().put("type", "string").put("description", "Text to type"),
+            ),
+            required = listOf("text"),
+        ))
+        put(functionTool(
+            name = "tap_coordinates",
+            description = "Tap screen coordinates (x, y) via built-in AccessibilityService gesture.",
+            properties = JSONObject()
+                .put("x", JSONObject().put("type", "number"))
+                .put("y", JSONObject().put("type", "number")),
+            required = listOf("x", "y"),
+        ))
+        put(functionTool(
+            name = "global_action",
+            description = "Perform system navigation action: back, home, or recents.",
+            properties = JSONObject().put(
+                "action",
+                JSONObject().put("type", "string").put("description", "One of: back, home, recents"),
+            ),
+            required = listOf("action"),
+        ))
     }
 
     suspend fun execute(context: Context, call: YazanToolCall): String = withContext(Dispatchers.IO) {
@@ -140,7 +182,50 @@ object YazanToolExecutor {
                 val availMb = mi.availMem / (1024 * 1024)
                 val totalMb = mi.totalMem / (1024 * 1024)
                 val (executor, perm) = ShellExecutorFactory.getHighestAvailableExecutor(context)
-                "Battery: $pct% | RAM free: $availMb/$totalMb MB | Shell: ${executor.getPermissionLevel()} (granted=${perm.granted})"
+                "Battery: $pct% | RAM free: $availMb/$totalMb MB | Shell: ${executor.getPermissionLevel()} (granted=${perm.granted}) | Accessibility: ${YazanAccessibilityService.isConnected()}"
+            }
+            "read_screen" -> {
+                val svc = YazanAccessibilityService.instance
+                    ?: return@withContext "خدمة Accessibility غير مفعّلة. اطلب من المستخدم تفعيل «يزن» من إعدادات إمكانية الوصول."
+                withContext(Dispatchers.Main) { svc.dumpScreenSummary() }
+            }
+            "click_text" -> {
+                val svc = YazanAccessibilityService.instance
+                    ?: return@withContext "خدمة Accessibility غير مفعّلة."
+                val text = args.optString("text").trim()
+                if (text.isEmpty()) return@withContext "Error: empty text"
+                val ok = withContext(Dispatchers.Main) { svc.clickByText(text) }
+                if (ok) "Clicked '$text'" else "Element '$text' not found or not clickable"
+            }
+            "type_text" -> {
+                val svc = YazanAccessibilityService.instance
+                    ?: return@withContext "خدمة Accessibility غير مفعّلة."
+                val text = args.optString("text")
+                val ok = withContext(Dispatchers.Main) { svc.inputTextIntoFocusedField(text) }
+                if (ok) "Typed ${text.length} chars into focused field" else "No focused input field found"
+            }
+            "tap_coordinates" -> {
+                val svc = YazanAccessibilityService.instance
+                    ?: return@withContext "خدمة Accessibility غير مفعّلة."
+                val x = args.optDouble("x", -1.0).toFloat()
+                val y = args.optDouble("y", -1.0).toFloat()
+                if (x < 0f || y < 0f) return@withContext "Error: invalid coordinates"
+                val ok = withContext(Dispatchers.Main) { svc.tapAt(x, y) }
+                if (ok) "Tapped ($x, $y)" else "Gesture failed"
+            }
+            "global_action" -> {
+                val svc = YazanAccessibilityService.instance
+                    ?: return@withContext "خدمة Accessibility غير مفعّلة."
+                val act = args.optString("action").trim().lowercase()
+                val ok = withContext(Dispatchers.Main) {
+                    when (act) {
+                        "back" -> svc.pressBack()
+                        "home" -> svc.pressHome()
+                        "recents" -> svc.openRecents()
+                        else -> false
+                    }
+                }
+                if (ok) "Performed $act" else "Unknown or failed action: $act"
             }
             else -> "Unknown tool: ${call.name}"
         }
