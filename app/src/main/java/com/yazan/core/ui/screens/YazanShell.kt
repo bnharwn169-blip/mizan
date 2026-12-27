@@ -79,6 +79,7 @@ import com.yazan.core.config.YazanSettings
 import com.yazan.core.config.YazanThemeMode
 import com.yazan.core.llm.LocalGgufImporter
 import com.yazan.core.llm.YazanCloudClient
+import com.yazan.core.llm.YazanKeyDetector
 import com.yazan.core.media.YazanBookDocument
 import com.yazan.core.media.YazanPdfEngine
 import com.yazan.core.safety.SafeModeController
@@ -117,6 +118,8 @@ fun YazanShell(
     onRequestRuntimePermissions: () -> Unit = {},
     onPickLocalGguf: () -> Unit,
     onTestApiKey: (YazanApiKeyEntry, (String) -> Unit) -> Unit = { _, cb -> cb("غير متاح") },
+    onQuickConnectClipboard: ((String, Boolean) -> Unit) -> Unit = { cb -> cb("غير متاح", false) },
+    onFetchModelsForKey: (YazanApiKeyEntry, (List<String>, String?) -> Unit) -> Unit = { _, cb -> cb(emptyList(), null) },
     onSpeakText: (String) -> Unit = {},
     onStopSpeaking: () -> Unit = {},
     onStartOverlayBubble: () -> Unit = {},
@@ -260,6 +263,8 @@ fun YazanShell(
                                 },
                                 onPickLocalGguf = onPickLocalGguf,
                                 onTestApiKey = onTestApiKey,
+                                onQuickConnectClipboard = onQuickConnectClipboard,
+                                onFetchModelsForKey = onFetchModelsForKey,
                                 onTryLocalNow = {
                                     subRoute = YazanSubRoute.NONE
                                     currentTab = YazanMainTab.HOME
@@ -325,6 +330,7 @@ fun YazanShell(
                             currentTab == YazanMainTab.HOME -> HomeTabContent(
                                 messages = state.messages,
                                 isBusy = state.phase == YazanPhase.THINKING || state.phase == YazanPhase.RUNNING,
+                                isListening = state.phase == YazanPhase.LISTENING,
                                 inputText = inputText,
                                 onInputChange = { inputText = it },
                                 onSend = {
@@ -336,6 +342,12 @@ fun YazanShell(
                                 },
                                 onStop = { YazanStateBus.triggerEmergencyStop() },
                                 onStartVoice = onStartVoice,
+                                onQuickConnect = {
+                                    onQuickConnectClipboard { msg, ok ->
+                                        YazanStateBus.emitToast(msg)
+                                        if (ok) settings = config.load()
+                                    }
+                                },
                                 onSpeak = onSpeakText,
                                 onCopy = { ClipboardTool.writeText(context, it, "YazanReply") },
                                 onOpenModels = { subRoute = YazanSubRoute.MODELS },
@@ -407,11 +419,13 @@ fun YazanShell(
 private fun HomeTabContent(
     messages: List<YazanChatMessage>,
     isBusy: Boolean,
+    isListening: Boolean,
     inputText: String,
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
     onStartVoice: () -> Unit,
+    onQuickConnect: () -> Unit,
     onSpeak: (String) -> Unit,
     onCopy: (String) -> Unit,
     onOpenModels: () -> Unit,
@@ -453,18 +467,22 @@ private fun HomeTabContent(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "قل «يزن» أو اكتب أي أمر",
+                    text = if (isListening) "أستمع الآن... تحدّث" else "قل «يزن» أو اكتب أي أمر",
                     fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isListening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (!hasAnyProvider) {
                     Spacer(modifier = Modifier.height(20.dp))
+                    Button(onClick = onQuickConnect, shape = CircleShape) {
+                        Text("لصق مفتاح API وربط تلقائي ⚡", fontSize = 13.sp)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onOpenModels, shape = CircleShape) {
-                            Text("إضافة مفتاح API", fontSize = 12.sp)
+                        OutlinedButton(onClick = onOpenModels, shape = CircleShape) {
+                            Text("إعداد يدوي", fontSize = 12.sp)
                         }
                         OutlinedButton(onClick = onOpenAdb, shape = CircleShape) {
-                            Text("إعداد الأذونات", fontSize = 12.sp)
+                            Text("الأذونات", fontSize = 12.sp)
                         }
                     }
                 }
@@ -504,11 +522,11 @@ private fun HomeTabContent(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
+                        .background(if (isListening) Color(0xFF34D399) else MaterialTheme.colorScheme.primary)
                         .clickable(onClick = onStartVoice),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("🎤", fontSize = 15.sp)
+                    Text(if (isListening) "●" else "🎤", fontSize = 15.sp, color = Color(0xFF06121A))
                 }
                 TextField(
                     value = inputText,
@@ -822,6 +840,8 @@ private fun ModelsSubScreen(
     onSettingsUpdate: (YazanSettings) -> Unit,
     onPickLocalGguf: () -> Unit,
     onTestApiKey: (YazanApiKeyEntry, (String) -> Unit) -> Unit,
+    onQuickConnectClipboard: ((String, Boolean) -> Unit) -> Unit,
+    onFetchModelsForKey: (YazanApiKeyEntry, (List<String>, String?) -> Unit) -> Unit,
     onTryLocalNow: () -> Unit,
     onExportEncrypted: (String) -> String,
     onImportEncrypted: (String) -> String,
@@ -831,7 +851,9 @@ private fun ModelsSubScreen(
     var newKeyValue by remember { mutableStateOf("") }
     var newKeyModel by remember { mutableStateOf(YazanCloudClient.defaultModelFor(YazanProviderType.DEEPSEEK)) }
     var newKeyBaseUrl by remember { mutableStateOf(YazanProviderType.DEEPSEEK.defaultBaseUrl) }
+    var quickStatus by remember { mutableStateOf<String?>(null) }
     val testResults = remember { mutableStateMapOf<String, String>() }
+    val modelChoices = remember { mutableStateMapOf<String, List<String>>() }
 
     var proxyHost by remember { mutableStateOf(settings.proxy.host) }
     var proxyPort by remember { mutableStateOf(settings.proxy.port.toString()) }
@@ -843,6 +865,35 @@ private fun ModelsSubScreen(
         modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("ربط فوري بلمسة واحدة", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text(
+                        "انسخ مفتاحك (DeepSeek / OpenRouter / Groq / Gemini / OpenAI / Claude) واضغط الزر — سيتعرّف عليه يزن ويختبره ويحفظه تلقائياً.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = {
+                            quickStatus = "جارٍ الكشف والاختبار..."
+                            onQuickConnectClipboard { msg, _ -> quickStatus = msg }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("لصق المفتاح وربط تلقائي ⚡")
+                    }
+                    quickStatus?.let {
+                        Text(
+                            it,
+                            fontSize = 12.sp,
+                            color = if (it.startsWith("✓")) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
         item {
             Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -868,6 +919,22 @@ private fun ModelsSubScreen(
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Text(
+                                            "نماذج",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.clickable {
+                                                testResults[entry.id] = "جارٍ جلب النماذج..."
+                                                onFetchModelsForKey(entry) { list, err ->
+                                                    if (err != null) {
+                                                        testResults[entry.id] = "✗ $err"
+                                                    } else {
+                                                        modelChoices[entry.id] = list
+                                                        testResults[entry.id] = "✓ اختر نموذجاً بالأسفل (${list.size})"
+                                                    }
+                                                }
+                                            },
+                                        )
+                                        Text(
                                             "اختبار",
                                             fontSize = 12.sp,
                                             color = MaterialTheme.colorScheme.primary,
@@ -884,6 +951,32 @@ private fun ModelsSubScreen(
                                                 onSettingsUpdate(settings.copy(apiKeys = settings.apiKeys.filterNot { it.id == entry.id }))
                                             },
                                         )
+                                    }
+                                }
+                                modelChoices[entry.id]?.takeIf { it.isNotEmpty() }?.let { choices ->
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        choices.forEach { m ->
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = if (entry.preferredModel == m) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                                modifier = Modifier.clickable {
+                                                    val updatedList = settings.apiKeys.map {
+                                                        if (it.id == entry.id) it.copy(preferredModel = m) else it
+                                                    }
+                                                    onSettingsUpdate(settings.copy(apiKeys = updatedList))
+                                                },
+                                            ) {
+                                                Text(
+                                                    m,
+                                                    fontSize = 11.sp,
+                                                    color = if (entry.preferredModel == m) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                                 testResults[entry.id]?.let { resultText ->
@@ -1023,10 +1116,23 @@ private fun ModelsSubScreen(
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedTextField(
                                 value = newKeyValue,
-                                onValueChange = { newKeyValue = it },
-                                label = { Text("API Key") },
+                                onValueChange = {
+                                    newKeyValue = it
+                                    if (it.trim().length >= 4) {
+                                        val auto = YazanKeyDetector.detectProvider(it)
+                                        newKeyProvider = auto
+                                        newKeyModel = YazanCloudClient.defaultModelFor(auto)
+                                        newKeyBaseUrl = auto.defaultBaseUrl
+                                    }
+                                },
+                                label = { Text("API Key (يتعرّف تلقائياً)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                "احصل على مفتاح من: ${YazanKeyDetector.helpUrlFor(newKeyProvider)}",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.primary,
                             )
                             OutlinedTextField(
                                 value = newKeyModel,

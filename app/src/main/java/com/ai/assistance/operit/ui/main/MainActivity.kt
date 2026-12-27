@@ -56,6 +56,7 @@ import com.yazan.core.state.YazanEvent
 import com.yazan.core.state.YazanStateBus
 import com.yazan.core.ui.screens.YazanShell
 import com.yazan.core.ui.theme.YazanTheme
+import com.yazan.core.voice.YazanVoiceEngine
 import com.ai.assistance.operit.ui.common.displays.VirtualDisplayOverlay
 import com.ai.assistance.operit.util.AnrMonitor
 import com.ai.assistance.operit.util.LocaleUtils
@@ -105,6 +106,7 @@ class MainActivity : ComponentActivity() {
     private var showPermissionGuide by mutableStateOf(false)
     private var showFullOperitWorkspace by mutableStateOf(false)
     private lateinit var yazanBridge: YazanRuntimeBridge
+    private lateinit var yazanVoiceEngine: YazanVoiceEngine
     private val yazanConfig by lazy { YazanConfig(this) }
 
     private val yazanPermissionsLauncher = registerForActivityResult(
@@ -141,7 +143,7 @@ class MainActivity : ComponentActivity() {
                 ?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
                 ?.firstOrNull()
             if (!spoken.isNullOrBlank()) {
-                yazanBridge.executeCommand(spoken)
+                yazanBridge.executeVoiceCommand(spoken)
             }
         }
     }
@@ -246,6 +248,12 @@ class MainActivity : ComponentActivity() {
         initializeComponents()
         yazanBridge = YazanRuntimeBridge(this)
         yazanBridge.start()
+        yazanVoiceEngine = YazanVoiceEngine(
+            context = this,
+            onTranscript = { text -> yazanBridge.executeVoiceCommand(text) },
+            onErrorMessage = { err -> Toast.makeText(this, err, Toast.LENGTH_SHORT).show() },
+            onFallbackIntentNeeded = { launchYazanVoiceIntentFallback() },
+        )
         lifecycleScope.launch {
             YazanStateBus.events.collect { event ->
                 if (event is YazanEvent.ToastMessage) {
@@ -539,6 +547,9 @@ class MainActivity : ComponentActivity() {
         }
 
         anrMonitor.stop()
+        if (::yazanVoiceEngine.isInitialized) {
+            yazanVoiceEngine.destroy()
+        }
         if (::yazanBridge.isInitialized) {
             yazanBridge.release()
         }
@@ -657,12 +668,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun launchYazanVoiceInput() {
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestYazanRuntimePermissions()
-            Toast.makeText(this, "امنح إذن المايكروفون ثم اضغط الزر مجدداً", Toast.LENGTH_SHORT).show()
-            return
-        }
+    private fun launchYazanVoiceIntentFallback() {
         val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "ar")
@@ -670,14 +676,21 @@ class MainActivity : ComponentActivity() {
         }
         runCatching { yazanVoiceLauncher.launch(intent) }
             .onFailure {
-                val fallback = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                    putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                }
-                runCatching { yazanVoiceLauncher.launch(fallback) }
-                    .onFailure {
-                        Toast.makeText(this, "التعرف الصوتي غير مثبت — فعّل خدمة Google أو استخدم Sherpa-ONNX من مساحة Operit", Toast.LENGTH_LONG).show()
-                    }
+                Toast.makeText(this, "خدمة التعرف الصوتي غير متوفرة — فعّل Google Speech من الإعدادات", Toast.LENGTH_LONG).show()
             }
+    }
+
+    private fun launchYazanVoiceInput() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestYazanRuntimePermissions()
+            Toast.makeText(this, "امنح إذن المايكروفون ثم اضغط الزر مجدداً", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (::yazanVoiceEngine.isInitialized) {
+            yazanVoiceEngine.startListening("ar")
+        } else {
+            launchYazanVoiceIntentFallback()
+        }
     }
 
     // ======== 设置应用内容 ========
@@ -698,6 +711,13 @@ class MainActivity : ComponentActivity() {
                             localGgufPickerLauncher.launch(arrayOf("*/*"))
                         },
                         onTestApiKey = { entry, cb -> yazanBridge.testApiKey(entry, cb) },
+                        onQuickConnectClipboard = { cb ->
+                            yazanBridge.quickConnectFromClipboard { msg, ok ->
+                                if (ok) currentSettings = yazanConfig.load()
+                                cb(msg, ok)
+                            }
+                        },
+                        onFetchModelsForKey = { entry, cb -> yazanBridge.fetchModelsForKey(entry, cb) },
                         onSpeakText = { text -> yazanBridge.speakText(text) },
                         onStopSpeaking = { yazanBridge.stopSpeaking() },
                         onStartOverlayBubble = { yazanBridge.startSystemFloatingOverlay() },

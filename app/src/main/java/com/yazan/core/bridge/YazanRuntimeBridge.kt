@@ -20,6 +20,7 @@ import com.yazan.core.config.YazanSettings
 import com.yazan.core.llm.LocalGgufImporter
 import com.yazan.core.llm.YazanCloudClient
 import com.yazan.core.llm.YazanHttpException
+import com.yazan.core.llm.YazanKeyDetector
 import com.yazan.core.llm.YazanLlmMessage
 import com.yazan.core.routing.KeyPoolManager
 import com.yazan.core.routing.TaskRouter
@@ -70,6 +71,7 @@ class YazanRuntimeBridge(context: Context) {
     private var activeLlamaProvider: LlamaProvider? = null
     private var activeLlamaModelName: String? = null
     private var pendingCommandAfterConfirm: String? = null
+    private var speakNextReply = false
 
     fun start() {
         AndroidShellExecutor.setContext(appContext)
@@ -179,6 +181,58 @@ class YazanRuntimeBridge(context: Context) {
             val msg = res.getOrElse { "✗ ${it.message ?: "فشل الاتصال"}" }
             withContext(Dispatchers.Main) { onResult(msg) }
         }
+    }
+
+    /**
+     * 1-tap connect: reads clipboard key, auto-detects provider from prefix,
+     * tests live against the provider API, saves on success, and reports exact result.
+     */
+    fun quickConnectFromClipboard(onResult: (String, Boolean) -> Unit) {
+        val raw = ClipboardTool.readText(appContext)?.trim().orEmpty()
+        if (raw.length < 10) {
+            onResult("انسخ مفتاح API أولاً ثم اضغط لصق وربط تلقائي", false)
+            return
+        }
+        val detected = YazanKeyDetector.detectProvider(raw)
+        val entry = YazanApiKeyEntry(
+            id = UUID.randomUUID().toString(),
+            provider = detected,
+            label = "ربط سريع (${detected.displayName})",
+            apiKey = raw,
+            baseUrl = detected.defaultBaseUrl,
+            preferredModel = YazanCloudClient.defaultModelFor(detected),
+            supportsAudioStt = detected == com.yazan.core.config.YazanProviderType.GROQ || detected == com.yazan.core.config.YazanProviderType.GEMINI,
+            supportsImageGen = detected == com.yazan.core.config.YazanProviderType.GEMINI || detected == com.yazan.core.config.YazanProviderType.OPENAI,
+        )
+        scope.launch {
+            val res = YazanCloudClient.testKey(entry, config.load().proxy)
+            res.onSuccess { okMsg ->
+                val current = config.load()
+                val updated = current.copy(apiKeys = listOf(entry) + current.apiKeys.filterNot { it.apiKey == raw })
+                config.save(updated)
+                refreshLiveStatuses()
+                withContext(Dispatchers.Main) { onResult(okMsg, true) }
+            }.onFailure { err ->
+                withContext(Dispatchers.Main) {
+                    onResult("تم التعرف على ${detected.displayName} لكن فشل الاختبار: ${err.message}", false)
+                }
+            }
+        }
+    }
+
+    fun fetchModelsForKey(entry: YazanApiKeyEntry, onResult: (List<String>, String?) -> Unit) {
+        scope.launch {
+            val res = YazanKeyDetector.fetchLiveModels(entry, config.load().proxy)
+            withContext(Dispatchers.Main) {
+                res.onSuccess { list -> onResult(list, null) }
+                    .onFailure { err -> onResult(emptyList(), err.message) }
+            }
+        }
+    }
+
+    fun executeVoiceCommand(spokenText: String) {
+        speakNextReply = true
+        executeCommand(spokenText)
     }
 
     fun speakText(text: String) {
@@ -411,6 +465,10 @@ class YazanRuntimeBridge(context: Context) {
                     val finalText = streamed.toString().trim().ifEmpty { "تم التنفيذ." }
                     YazanStateBus.updateMessage(replyId) {
                         it.copy(text = finalText, meta = "$label • $modelUsed", isStreaming = false, isError = false)
+                    }
+                    if (speakNextReply) {
+                        speakNextReply = false
+                        withContext(Dispatchers.Main) { tts.speakNow(finalText.take(600), flush = true) }
                     }
                     YazanStateBus.setPhase(YazanPhase.IDLE)
                     succeeded = true

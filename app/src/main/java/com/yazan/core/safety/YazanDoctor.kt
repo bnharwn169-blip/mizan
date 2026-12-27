@@ -29,8 +29,10 @@ object YazanDoctor {
             PackageManager.PERMISSION_GRANTED
         val hasKey = settings.apiKeys.any { it.enabled && it.apiKey.isNotBlank() }
         val hasLocal = settings.localGgufFileUri.isNotBlank() || settings.localGgufHfUrl.isNotBlank()
+        val speechAvail = android.speech.SpeechRecognizer.isRecognitionAvailable(context)
 
         return listOf(
+            DoctorCheckItem("التعرف الصوتي المباشر", speechAvail, if (speechAvail) "SpeechRecognizer جاهز" else "غير متوفر — فعّل Google Speech"),
             DoctorCheckItem("Wireless ADB (mDNS)", state.adbConnected, if (state.adbConnected) state.adbEndpoint else "غير متصل (يحتاج Wi-Fi واقتران أول)"),
             DoctorCheckItem("AccessibilityService", state.accessibilityActive, if (state.accessibilityActive) "نشط" else "متوقف أو في الوضع الآمن"),
             DoctorCheckItem("الظهور فوق التطبيقات", overlayOk, if (overlayOk) "ممنوح" else "يحتاج إذن Overlay"),
