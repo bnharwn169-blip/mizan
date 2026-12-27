@@ -172,15 +172,22 @@ jobs:
           mkdir -p dist
           APK="$(find app/build/outputs/apk -name '*.apk' | head -n 1)"
           test -n "$APK"
-          cp "$APK" dist/Yazan-v1.0.0.apk
+          cp "$APK" dist/Yazan-v1.1.0.apk
 
       - name: Create/Update GitHub Release
         if: success()
         uses: softprops/action-gh-release@v2
         with:
           tag_name: yazan-latest
-          name: "Yazan v1.0.0 — Direct APK"
-          files: dist/Yazan-v1.0.0.apk
+          name: "Yazan v1.1.0 — Direct APK (Live Fix)"
+          body: |
+            تحديث إصلاحي جذري **Yazan v1.1.0**:
+            - عميل HTTP/SSE مباشر حقيقي يعمل فوراً مع DeepSeek / OpenRouter / Groq / Gemini / OpenAI / Anthropic / Qwen + أداة Tool Calling + اختبار المفاتيح + Failover تلقائي.
+            - استيراد حقيقي لأي ملف `.gguf` إلى مجلد `LlamaProvider` وتشغيله بـ `llama.cpp` مع تفريغ تلقائي عند الخمول.
+            - طلب حقيقي للأذونات (المايكروفون، الإشعارات، Overlay، الملفات، البطارية، Accessibility، Notification Listener) + أزرار مباشرة لـ Wireless Debugging وSelf-Bootstrap.
+            - قراءة PDF فعلية بـ PDFBox + اختيار فيديو فعلي + ترجمة حوارات.
+            - تنسيق عربي RTL حقيقي + كروت كود LTR + محادثة متعددة الأدوار ببث مباشر وزر إيقاف.
+          files: dist/Yazan-v1.1.0.apk
           make_latest: "true"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

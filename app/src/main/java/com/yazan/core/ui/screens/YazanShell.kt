@@ -1,12 +1,16 @@
 package com.yazan.core.ui.screens
 
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,7 +19,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -26,6 +34,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
@@ -36,34 +45,52 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ai.assistance.operit.R
+import com.yazan.core.adb.YazanPermissions
 import com.yazan.core.config.YazanApiKeyEntry
 import com.yazan.core.config.YazanBackupCrypto
 import com.yazan.core.config.YazanConfig
 import com.yazan.core.config.YazanProviderType
 import com.yazan.core.config.YazanSettings
 import com.yazan.core.config.YazanThemeMode
+import com.yazan.core.llm.LocalGgufImporter
+import com.yazan.core.llm.YazanCloudClient
+import com.yazan.core.media.YazanBookDocument
+import com.yazan.core.media.YazanPdfEngine
 import com.yazan.core.safety.SafeModeController
 import com.yazan.core.safety.YazanDoctor
+import com.yazan.core.state.YazanChatMessage
+import com.yazan.core.state.YazanPhase
 import com.yazan.core.state.YazanStateBus
 import com.yazan.core.tools.ClipboardTool
 import com.yazan.core.ui.bubble.BorderlessRobotBubble
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 enum class YazanMainTab(val labelAr: String) {
@@ -82,17 +109,17 @@ enum class YazanSubRoute {
     DOCTOR,
 }
 
-/**
- * Calm, borderless Yazan v2 Compose shell strictly matching approved yazan_ui_v2.html:
- * - Exactly 3 bottom tabs: يزن / الأدوات / الإعدادات
- * - Zero cluttered chips or heavy borders
- * - All advanced tools remain accessible via voice/command without opening these views
- */
 @Composable
 fun YazanShell(
     onSendCommand: (String) -> Unit,
+    onSendLocalCommand: (String) -> Unit = onSendCommand,
     onStartVoice: () -> Unit,
+    onRequestRuntimePermissions: () -> Unit = {},
     onPickLocalGguf: () -> Unit,
+    onTestApiKey: (YazanApiKeyEntry, (String) -> Unit) -> Unit = { _, cb -> cb("غير متاح") },
+    onSpeakText: (String) -> Unit = {},
+    onStopSpeaking: () -> Unit = {},
+    onStartOverlayBubble: () -> Unit = {},
     onRunSelfBootstrap: () -> Unit = {},
     onRescanMdns: () -> Unit = {},
     onSettingsChanged: (YazanSettings) -> Unit = {},
@@ -106,286 +133,368 @@ fun YazanShell(
     var subRoute by remember { mutableStateOf(YazanSubRoute.NONE) }
     var inputText by remember { mutableStateOf("") }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            if (subRoute == YazanSubRoute.NONE) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    tonalElevation = 0.dp,
-                ) {
-                    YazanMainTab.entries.forEach { tab ->
-                        val selected = currentTab == tab
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = { currentTab = tab },
-                            icon = {
-                                Text(
-                                    text = when (tab) {
-                                        YazanMainTab.HOME -> "○"
-                                        YazanMainTab.TOOLS -> "⊞"
-                                        YazanMainTab.SETTINGS -> "⚙"
-                                    },
-                                    fontSize = 18.sp,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = tab.labelAr,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                )
-                            },
-                        )
-                    }
-                }
-            }
-        },
-    ) { padding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Minimal header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (subRoute != YazanSubRoute.NONE) {
-                            Text(
-                                text = "›",
-                                fontSize = 22.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier
-                                    .clickable { subRoute = YazanSubRoute.NONE }
-                                    .padding(end = 6.dp),
-                            )
-                        }
-                        Text(
-                            text = when (subRoute) {
-                                YazanSubRoute.NONE -> currentTab.labelAr
-                                YazanSubRoute.MODELS -> "النماذج والمفاتيح"
-                                YazanSubRoute.ADB -> "Wireless ADB والأذونات"
-                                YazanSubRoute.MAINTENANCE -> "الصيانة الخفيفة"
-                                YazanSubRoute.READER -> "قارئ الكتب والـ PDF"
-                                YazanSubRoute.DUBBING -> "الدبلجة العربية"
-                                YazanSubRoute.DOCTOR -> "تشخيص يزن الذاتي"
-                            },
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                        if (subRoute == YazanSubRoute.NONE && currentTab == YazanMainTab.HOME) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(state.phase.accentHex)),
-                            )
-                        }
-                    }
-
-                    if (subRoute == YazanSubRoute.NONE && currentTab == YazanMainTab.HOME) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surface,
-                            modifier = Modifier.clickable { subRoute = YazanSubRoute.MODELS },
-                        ) {
-                            Text(
-                                text = "${state.activeProviderLabel} ▾",
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            bottomBar = {
+                if (subRoute == YazanSubRoute.NONE) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.background,
+                        tonalElevation = 0.dp,
+                    ) {
+                        YazanMainTab.entries.forEach { tab ->
+                            val selected = currentTab == tab
+                            NavigationBarItem(
+                                selected = selected,
+                                onClick = { currentTab = tab },
+                                icon = {
+                                    Text(
+                                        text = when (tab) {
+                                            YazanMainTab.HOME -> "○"
+                                            YazanMainTab.TOOLS -> "⊞"
+                                            YazanMainTab.SETTINGS -> "⚙"
+                                        },
+                                        fontSize = 18.sp,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = tab.labelAr,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    )
+                                },
                             )
                         }
                     }
                 }
-
-                Box(modifier = Modifier.weight(1f)) {
-                    when {
-                        subRoute == YazanSubRoute.MODELS -> ModelsSubScreen(
-                            settings = settings,
-                            onSettingsUpdate = { updated ->
-                                settings = updated
-                                config.save(updated)
-                                onSettingsChanged(updated)
-                            },
-                            onPickLocalGguf = onPickLocalGguf,
-                            onExportEncrypted = { pass ->
-                                runCatching {
-                                    val enc = YazanBackupCrypto.encrypt(config.exportJson(), pass)
-                                    ClipboardTool.writeText(context, enc, "YazanBackup")
-                                    "تم نسخ النسخة الاحتياطية المشفّرة إلى الحافظة"
-                                }.getOrElse { "فشل التشفير: ${it.message}" }
-                            },
-                            onImportEncrypted = { pass ->
-                                runCatching {
-                                    val raw = ClipboardTool.readText(context) ?: error("الحافظة فارغة")
-                                    val plain = YazanBackupCrypto.decrypt(raw, pass)
-                                    check(config.importJson(plain)) { "تنسيق غير صالح" }
-                                    val reloaded = config.load()
-                                    settings = reloaded
-                                    onSettingsChanged(reloaded)
-                                    "تمت استعادة الإعدادات والمفاتيح بنجاح"
-                                }.getOrElse { "فشل الاستيراد: ${it.message}" }
-                            },
-                        )
-                        subRoute == YazanSubRoute.ADB -> AdbSubScreen(
-                            onRunSelfBootstrap = onRunSelfBootstrap,
-                            onRescanMdns = onRescanMdns,
-                        )
-                        subRoute == YazanSubRoute.MAINTENANCE -> MaintenanceSubScreen(
-                            onRun = { cmd -> onSendCommand(cmd) },
-                        )
-                        subRoute == YazanSubRoute.READER -> ReaderSubScreen(
-                            onSummarize = { onSendCommand("لخّص الصفحة الحالية") },
-                        )
-                        subRoute == YazanSubRoute.DUBBING -> DubbingSubScreen(
-                            initialBuffer = settings.defaultDubBufferSeconds,
-                            onBufferChange = { value ->
-                                settings = settings.copy(defaultDubBufferSeconds = value)
-                                config.save(settings)
-                            },
-                        )
-                        subRoute == YazanSubRoute.DOCTOR -> DoctorSubScreen()
-                        currentTab == YazanMainTab.HOME -> HomeTabContent(
-                            lastDigest = state.lastVoiceDigest,
-                            inputText = inputText,
-                            onInputChange = { inputText = it },
-                            onSend = {
-                                val text = inputText.trim()
-                                if (text.isNotEmpty()) {
-                                    inputText = ""
-                                    onSendCommand(text)
-                                }
-                            },
-                            onStartVoice = onStartVoice,
-                        )
-                        currentTab == YazanMainTab.TOOLS -> ToolsTabContent(
-                            onOpen = { subRoute = it },
-                            onOpenWorkspace = onOpenFullOperit,
-                        )
-                        currentTab == YazanMainTab.SETTINGS -> SettingsTabContent(
-                            settings = settings,
-                            safeMode = state.safeModeEnabled,
-                            adbConnected = state.adbConnected,
-                            onToggleSafeMode = { SafeModeController.toggle(context) },
-                            onCycleTheme = {
-                                val next = when (settings.themeMode) {
-                                    YazanThemeMode.DARK -> YazanThemeMode.LIGHT
-                                    YazanThemeMode.LIGHT -> YazanThemeMode.SYSTEM
-                                    YazanThemeMode.SYSTEM -> YazanThemeMode.DARK
-                                }
-                                val updated = settings.copy(themeMode = next)
-                                settings = updated
-                                config.save(updated)
-                                onSettingsChanged(updated)
-                            },
-                            onToggleDynamicColor = {
-                                val updated = settings.copy(dynamicColor = !settings.dynamicColor)
-                                settings = updated
-                                config.save(updated)
-                                onSettingsChanged(updated)
-                            },
-                            onOpen = { subRoute = it },
-                        )
-                    }
-                }
-            }
-
-            // Borderless floating robot bubble inside shell
-            BorderlessRobotBubble(
-                state = state,
-                onToggleMenu = { YazanStateBus.setBubbleExpanded(!state.bubbleExpanded) },
-                onTalkNow = {
-                    YazanStateBus.setBubbleExpanded(false)
-                    onStartVoice()
-                },
-                onToggleSafeMode = {
-                    YazanStateBus.setBubbleExpanded(false)
-                    SafeModeController.toggle(context)
-                },
-                onEmergencyStop = { YazanStateBus.triggerEmergencyStop() },
-                onHideGoAway = { YazanStateBus.setBubbleVisible(false) },
+            },
+        ) { padding ->
+            Box(
                 modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 16.dp, bottom = if (currentTab == YazanMainTab.HOME && subRoute == YazanSubRoute.NONE) 82.dp else 16.dp),
-            )
+                    .fillMaxSize()
+                    .padding(padding),
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Minimal header
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (subRoute != YazanSubRoute.NONE) {
+                                Text(
+                                    text = "›",
+                                    fontSize = 24.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .clickable { subRoute = YazanSubRoute.NONE }
+                                        .padding(end = 6.dp),
+                                )
+                            }
+                            Text(
+                                text = when (subRoute) {
+                                    YazanSubRoute.NONE -> currentTab.labelAr
+                                    YazanSubRoute.MODELS -> "النماذج والمفاتيح"
+                                    YazanSubRoute.ADB -> "الأذونات وWireless ADB"
+                                    YazanSubRoute.MAINTENANCE -> "الصيانة الخفيفة"
+                                    YazanSubRoute.READER -> "قارئ الكتب والـ PDF"
+                                    YazanSubRoute.DUBBING -> "الدبلجة العربية"
+                                    YazanSubRoute.DOCTOR -> "تشخيص يزن الذاتي"
+                                },
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                            if (subRoute == YazanSubRoute.NONE && currentTab == YazanMainTab.HOME) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(state.phase.accentHex)),
+                                )
+                            }
+                        }
+
+                        if (subRoute == YazanSubRoute.NONE && currentTab == YazanMainTab.HOME) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (state.messages.isNotEmpty()) {
+                                    Text(
+                                        text = "مسح",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.clickable { YazanStateBus.clearMessages() },
+                                    )
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier.clickable { subRoute = YazanSubRoute.MODELS },
+                                ) {
+                                    Text(
+                                        text = "${state.activeProviderLabel} ▾",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Box(modifier = Modifier.weight(1f)) {
+                        when {
+                            subRoute == YazanSubRoute.MODELS -> ModelsSubScreen(
+                                settings = settings,
+                                onSettingsUpdate = { updated ->
+                                    settings = updated
+                                    config.save(updated)
+                                    onSettingsChanged(updated)
+                                },
+                                onPickLocalGguf = onPickLocalGguf,
+                                onTestApiKey = onTestApiKey,
+                                onTryLocalNow = {
+                                    subRoute = YazanSubRoute.NONE
+                                    currentTab = YazanMainTab.HOME
+                                    onSendLocalCommand("مرحباً يزن، عرّف بنفسك بجملة قصيرة.")
+                                },
+                                onExportEncrypted = { pass ->
+                                    runCatching {
+                                        val enc = YazanBackupCrypto.encrypt(config.exportJson(), pass)
+                                        ClipboardTool.writeText(context, enc, "YazanBackup")
+                                        "تم نسخ النسخة الاحتياطية المشفّرة إلى الحافظة"
+                                    }.getOrElse { "فشل التشفير: ${it.message}" }
+                                },
+                                onImportEncrypted = { pass ->
+                                    runCatching {
+                                        val raw = ClipboardTool.readText(context) ?: error("الحافظة فارغة")
+                                        val plain = YazanBackupCrypto.decrypt(raw, pass)
+                                        check(config.importJson(plain)) { "تنسيق غير صالح" }
+                                        val reloaded = config.load()
+                                        settings = reloaded
+                                        onSettingsChanged(reloaded)
+                                        "تمت استعادة الإعدادات والمفاتيح بنجاح"
+                                    }.getOrElse { "فشل الاستيراد: ${it.message}" }
+                                },
+                            )
+                            subRoute == YazanSubRoute.ADB -> AdbSubScreen(
+                                onRequestRuntimePermissions = onRequestRuntimePermissions,
+                                onRunSelfBootstrap = onRunSelfBootstrap,
+                                onRescanMdns = onRescanMdns,
+                                onStartOverlayBubble = onStartOverlayBubble,
+                                onOpenFullOperit = onOpenFullOperit,
+                            )
+                            subRoute == YazanSubRoute.MAINTENANCE -> MaintenanceSubScreen(
+                                onRun = { cmd ->
+                                    subRoute = YazanSubRoute.NONE
+                                    currentTab = YazanMainTab.HOME
+                                    onSendCommand(cmd)
+                                },
+                            )
+                            subRoute == YazanSubRoute.READER -> ReaderSubScreen(
+                                onSpeak = onSpeakText,
+                                onStopSpeak = onStopSpeaking,
+                                onSummarizePage = { pageText ->
+                                    subRoute = YazanSubRoute.NONE
+                                    currentTab = YazanMainTab.HOME
+                                    onSendCommand("لخّص النص التالي في 3–5 نقاط واضحة:\n\n${pageText.take(3500)}")
+                                },
+                            )
+                            subRoute == YazanSubRoute.DUBBING -> DubbingSubScreen(
+                                initialBuffer = settings.defaultDubBufferSeconds,
+                                onBufferChange = { value ->
+                                    settings = settings.copy(defaultDubBufferSeconds = value)
+                                    config.save(settings)
+                                },
+                                onTranslateSubtitle = { text ->
+                                    subRoute = YazanSubRoute.NONE
+                                    currentTab = YazanMainTab.HOME
+                                    onSendCommand("ترجم النص التالي إلى عربية طبيعية جاهزة للدبلجة:\n\n$text")
+                                },
+                            )
+                            subRoute == YazanSubRoute.DOCTOR -> DoctorSubScreen(
+                                onFixPermissions = { subRoute = YazanSubRoute.ADB },
+                            )
+                            currentTab == YazanMainTab.HOME -> HomeTabContent(
+                                messages = state.messages,
+                                isBusy = state.phase == YazanPhase.THINKING || state.phase == YazanPhase.RUNNING,
+                                inputText = inputText,
+                                onInputChange = { inputText = it },
+                                onSend = {
+                                    val text = inputText.trim()
+                                    if (text.isNotEmpty()) {
+                                        inputText = ""
+                                        onSendCommand(text)
+                                    }
+                                },
+                                onStop = { YazanStateBus.triggerEmergencyStop() },
+                                onStartVoice = onStartVoice,
+                                onSpeak = onSpeakText,
+                                onCopy = { ClipboardTool.writeText(context, it, "YazanReply") },
+                                onOpenModels = { subRoute = YazanSubRoute.MODELS },
+                                onOpenAdb = { subRoute = YazanSubRoute.ADB },
+                                hasAnyProvider = settings.apiKeys.any { it.enabled && it.apiKey.isNotBlank() } ||
+                                    LocalGgufImporter.listInstalledModels().isNotEmpty(),
+                            )
+                            currentTab == YazanMainTab.TOOLS -> ToolsTabContent(
+                                onOpen = { subRoute = it },
+                                onOpenWorkspace = onOpenFullOperit,
+                                onStartOverlay = onStartOverlayBubble,
+                            )
+                            currentTab == YazanMainTab.SETTINGS -> SettingsTabContent(
+                                settings = settings,
+                                safeMode = state.safeModeEnabled,
+                                adbConnected = state.adbConnected,
+                                onToggleSafeMode = { SafeModeController.toggle(context) },
+                                onCycleTheme = {
+                                    val next = when (settings.themeMode) {
+                                        YazanThemeMode.DARK -> YazanThemeMode.LIGHT
+                                        YazanThemeMode.LIGHT -> YazanThemeMode.SYSTEM
+                                        YazanThemeMode.SYSTEM -> YazanThemeMode.DARK
+                                    }
+                                    val updated = settings.copy(themeMode = next)
+                                    settings = updated
+                                    config.save(updated)
+                                    onSettingsChanged(updated)
+                                },
+                                onToggleDynamicColor = {
+                                    val updated = settings.copy(dynamicColor = !settings.dynamicColor)
+                                    settings = updated
+                                    config.save(updated)
+                                    onSettingsChanged(updated)
+                                },
+                                onOpen = { subRoute = it },
+                                onOpenFullOperit = onOpenFullOperit,
+                            )
+                        }
+                    }
+                }
+
+                // Floating borderless robot bubble
+                BorderlessRobotBubble(
+                    state = state,
+                    onToggleMenu = { YazanStateBus.setBubbleExpanded(!state.bubbleExpanded) },
+                    onTalkNow = {
+                        YazanStateBus.setBubbleExpanded(false)
+                        onStartVoice()
+                    },
+                    onToggleSafeMode = {
+                        YazanStateBus.setBubbleExpanded(false)
+                        SafeModeController.toggle(context)
+                    },
+                    onEmergencyStop = { YazanStateBus.triggerEmergencyStop() },
+                    onHideGoAway = { YazanStateBus.setBubbleVisible(false) },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(
+                            end = 16.dp,
+                            bottom = if (currentTab == YazanMainTab.HOME && subRoute == YazanSubRoute.NONE) 82.dp else 16.dp,
+                        ),
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun HomeTabContent(
-    lastDigest: String?,
+    messages: List<YazanChatMessage>,
+    isBusy: Boolean,
     inputText: String,
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
+    onStop: () -> Unit,
     onStartVoice: () -> Unit,
+    onSpeak: (String) -> Unit,
+    onCopy: (String) -> Unit,
+    onOpenModels: () -> Unit,
+    onOpenAdb: () -> Unit,
+    hasAnyProvider: Boolean,
 ) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(messages.size, messages.lastOrNull()?.text?.length) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
+            .padding(horizontal = 16.dp),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Icon(
-                painter = painterResource(id = R.drawable.ic_yazan_robot),
-                contentDescription = "يزن",
-                tint = Color.Unspecified,
-                modifier = Modifier.size(68.dp),
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            Text(
-                text = "أهلاً، كيف أساعدك؟",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "قل «يزن» أو اكتب أي أمر",
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (!lastDigest.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(22.dp))
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = lastDigest,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(16.dp),
+        if (messages.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_yazan_robot),
+                    contentDescription = "يزن",
+                    tint = Color.Unspecified,
+                    modifier = Modifier.size(68.dp),
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = "أهلاً، كيف أساعدك؟",
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "قل «يزن» أو اكتب أي أمر",
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!hasAnyProvider) {
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onOpenModels, shape = CircleShape) {
+                            Text("إضافة مفتاح API", fontSize = 12.sp)
+                        }
+                        OutlinedButton(onClick = onOpenAdb, shape = CircleShape) {
+                            Text("إعداد الأذونات", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(vertical = 8.dp),
+            ) {
+                items(messages, key = { it.id }) { msg ->
+                    ChatMessageBubble(
+                        message = msg,
+                        onSpeak = onSpeak,
+                        onCopy = onCopy,
                     )
                 }
             }
         }
 
-        // Single calm pill input bar
+        // Calm floating input bar
         Surface(
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surfaceVariant,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 12.dp),
+                .padding(top = 6.dp, bottom = 12.dp),
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -393,13 +502,13 @@ private fun HomeTabContent(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primary)
                         .clickable(onClick = onStartVoice),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("🎤", fontSize = 14.sp)
+                    Text("🎤", fontSize = 15.sp)
                 }
                 TextField(
                     value = inputText,
@@ -414,14 +523,27 @@ private fun HomeTabContent(
                     ),
                     modifier = Modifier.weight(1f),
                 )
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onSend),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("↑", fontSize = 16.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                if (isBusy) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x33F87171))
+                            .clickable(onClick = onStop),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("■", fontSize = 14.sp, color = Color(0xFFF87171))
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onSend),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("↑", fontSize = 18.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -429,9 +551,105 @@ private fun HomeTabContent(
 }
 
 @Composable
+private fun ChatMessageBubble(
+    message: YazanChatMessage,
+    onSpeak: (String) -> Unit,
+    onCopy: (String) -> Unit,
+) {
+    val align = if (message.isUser) Alignment.CenterStart else Alignment.CenterEnd
+    val bgColor = when {
+        message.isError -> Color(0x26F87171)
+        message.isUser -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        else -> MaterialTheme.colorScheme.surface
+    }
+
+    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = align) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = bgColor,
+            modifier = Modifier.widthIn(max = 310.dp),
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (message.meta.isNotBlank()) {
+                    Text(
+                        text = message.meta,
+                        fontSize = 11.sp,
+                        color = if (message.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+
+                // Automatic BiDi rendering: split ```code``` blocks as LTR monospace
+                val segments = remember(message.text) { splitMarkdownCode(message.text) }
+                if (segments.isEmpty() && message.isStreaming) {
+                    Text("...", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else {
+                    segments.forEach { (isCode, content) ->
+                        if (isCode) {
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFF0A0D12),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = content,
+                                        fontSize = 12.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = Color(0xFF6EE7B7),
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                            }
+                        } else if (content.isNotBlank()) {
+                            Text(
+                                text = content,
+                                fontSize = 13.5.sp,
+                                lineHeight = 20.sp,
+                                color = if (message.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+
+                if (!message.isUser && !message.isStreaming && message.text.isNotBlank()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 2.dp)) {
+                        Text(
+                            "نسخ",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.clickable { onCopy(message.text) },
+                        )
+                        Text(
+                            "قراءة صوتية",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable { onSpeak(message.text) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun splitMarkdownCode(text: String): List<Pair<Boolean, String>> {
+    if (!text.contains("```")) return if (text.isEmpty()) emptyList() else listOf(false to text)
+    val result = mutableListOf<Pair<Boolean, String>>()
+    val parts = text.split("```")
+    parts.forEachIndexed { idx, part ->
+        val isCode = idx % 2 == 1
+        val clean = if (isCode) part.substringAfter('\n', part).trimEnd() else part.trim()
+        if (clean.isNotEmpty()) result.add(isCode to clean)
+    }
+    return result
+}
+
+@Composable
 private fun ToolsTabContent(
     onOpen: (YazanSubRoute) -> Unit,
     onOpenWorkspace: () -> Unit,
+    onStartOverlay: () -> Unit,
 ) {
     val state by YazanStateBus.state.collectAsState()
     LazyColumn(
@@ -442,15 +660,18 @@ private fun ToolsTabContent(
     ) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ToolTile("📚", "قراءة الكتب", "PDF / EPUB في الخلفية", Modifier.weight(1f)) { onOpen(YazanSubRoute.READER) }
-                ToolTile("🎧", "الدبلجة", "متزامنة أو لملف فيديو", Modifier.weight(1f)) { onOpen(YazanSubRoute.DUBBING) }
+                ToolTile("📚", "قراءة الكتب", "PDF / TXT فعلي", Modifier.weight(1f)) { onOpen(YazanSubRoute.READER) }
+                ToolTile("🎧", "الدبلجة", "فيديو وترجمة", Modifier.weight(1f)) { onOpen(YazanSubRoute.DUBBING) }
             }
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                ToolTile("💻", "الطرفية والأكواد", "بيئة Operit / Ubuntu", Modifier.weight(1f), onOpenWorkspace)
+                ToolTile("💻", "مساحة Operit الكاملة", "Ubuntu • MCP • Shizuku", Modifier.weight(1f), onOpenWorkspace)
                 ToolTile("🩺", "صيانة خفيفة", "كاش، انهيارات، بطارية", Modifier.weight(1f)) { onOpen(YazanSubRoute.MAINTENANCE) }
             }
+        }
+        item {
+            ToolTile("🤖", "تشغيل الفقاعة فوق كل التطبيقات", "FloatingChatService الحقيقي", Modifier.fillMaxWidth(), onStartOverlay)
         }
         if (state.backgroundTasks.isNotEmpty()) {
             item {
@@ -467,20 +688,14 @@ private fun ToolsTabContent(
                                     progress = { task.progressPercent / 100f },
                                     modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
                                 )
+                                if (task.detail.isNotBlank()) {
+                                    Text(task.detail, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-        item {
-            Text(
-                text = "كل أداة هنا تُشغَّل أيضاً بالأمر الصوتي «يزن» مباشرة دون فتح هذه الشاشة.",
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-            )
         }
     }
 }
@@ -509,6 +724,7 @@ private fun SettingsTabContent(
     onCycleTheme: () -> Unit,
     onToggleDynamicColor: () -> Unit,
     onOpen: (YazanSubRoute) -> Unit,
+    onOpenFullOperit: () -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier
@@ -519,7 +735,7 @@ private fun SettingsTabContent(
         item {
             Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
                 Column {
-                    SettingsRow("النماذج والمفاتيح", "سحابي، أي GGUF محلي، تبديل تلقائي", "‹") { onOpen(YazanSubRoute.MODELS) }
+                    SettingsRow("النماذج والمفاتيح", "${settings.apiKeys.count { it.enabled }} مفاتيح • GGUF محلي حر", "‹") { onOpen(YazanSubRoute.MODELS) }
                     SettingsRow("البروكسي المدمج", "HTTP / SOCKS5 (توجيه ذكي)", if (settings.proxy.enabled) "مفعّل" else "مغلق") { onOpen(YazanSubRoute.MODELS) }
                 }
             }
@@ -527,7 +743,7 @@ private fun SettingsTabContent(
         item {
             Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
                 Column {
-                    SettingsRow("Wireless ADB والأذونات", "اتصال تلقائي mDNS بدون Shizuku", if (adbConnected) "متصل" else "إعداد") { onOpen(YazanSubRoute.ADB) }
+                    SettingsRow("الأذونات وWireless ADB", "منح حقيقي • mDNS • Shizuku", if (adbConnected) "متصل" else "إعداد") { onOpen(YazanSubRoute.ADB) }
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -575,6 +791,7 @@ private fun SettingsTabContent(
                 Column {
                     SettingsRow("تشخيص يزن الذاتي (Doctor)", "فحص الصلاحيات والمفاتيح والصوت", "‹") { onOpen(YazanSubRoute.DOCTOR) }
                     SettingsRow("النسخ الاحتياطي المشفّر", "Export / Import AES-256-GCM", "‹") { onOpen(YazanSubRoute.MODELS) }
+                    SettingsRow("مساحة Operit المتقدمة", "MCP • Skills • Ubuntu • Shizuku", "فتح") { onOpenFullOperit() }
                 }
             }
         }
@@ -604,17 +821,23 @@ private fun ModelsSubScreen(
     settings: YazanSettings,
     onSettingsUpdate: (YazanSettings) -> Unit,
     onPickLocalGguf: () -> Unit,
+    onTestApiKey: (YazanApiKeyEntry, (String) -> Unit) -> Unit,
+    onTryLocalNow: () -> Unit,
     onExportEncrypted: (String) -> String,
     onImportEncrypted: (String) -> String,
 ) {
     var showAddKey by remember { mutableStateOf(false) }
-    var newKeyProvider by remember { mutableStateOf(YazanProviderType.OPENROUTER) }
+    var newKeyProvider by remember { mutableStateOf(YazanProviderType.DEEPSEEK) }
     var newKeyValue by remember { mutableStateOf("") }
-    var hfUrlInput by remember { mutableStateOf(settings.localGgufHfUrl) }
+    var newKeyModel by remember { mutableStateOf(YazanCloudClient.defaultModelFor(YazanProviderType.DEEPSEEK)) }
+    var newKeyBaseUrl by remember { mutableStateOf(YazanProviderType.DEEPSEEK.defaultBaseUrl) }
+    val testResults = remember { mutableStateMapOf<String, String>() }
+
     var proxyHost by remember { mutableStateOf(settings.proxy.host) }
     var proxyPort by remember { mutableStateOf(settings.proxy.port.toString()) }
     var backupPass by remember { mutableStateOf("") }
     var backupStatus by remember { mutableStateOf<String?>(null) }
+    val installedModels = remember(settings.localGgufFileUri) { LocalGgufImporter.listInstalledModels() }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
@@ -622,11 +845,70 @@ private fun ModelsSubScreen(
     ) {
         item {
             Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("مفاتيح السحابة (Failover حقيقي)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        TextButton(onClick = { showAddKey = true }) { Text("+ إضافة") }
+                    }
+                    if (settings.apiKeys.isEmpty()) {
+                        Text("أضف مفتاح DeepSeek أو OpenRouter أو Groq أو Gemini أو OpenAI أو Claude.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        settings.apiKeys.forEach { entry ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text("${entry.provider.displayName} • ${entry.preferredModel.ifBlank { YazanCloudClient.defaultModelFor(entry.provider) }}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        Text(entry.label, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            "اختبار",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.clickable {
+                                                testResults[entry.id] = "جارٍ الاختبار..."
+                                                onTestApiKey(entry) { msg -> testResults[entry.id] = msg }
+                                            },
+                                        )
+                                        Text(
+                                            "حذف",
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.clickable {
+                                                onSettingsUpdate(settings.copy(apiKeys = settings.apiKeys.filterNot { it.id == entry.id }))
+                                            },
+                                        )
+                                    }
+                                }
+                                testResults[entry.id]?.let { resultText ->
+                                    Text(
+                                        resultText,
+                                        fontSize = 11.sp,
+                                        color = if (resultText.startsWith("✓")) Color(0xFF34D399) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("نموذج محلي (اختيارك الحر)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text("نموذج محلي (llama.cpp • GGUF)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                     Text(
-                        if (settings.localGgufFileUri.isNotBlank()) "الملف المختار: ${settings.localGgufFileUri.substringAfterLast('/')}"
-                        else "لا يوجد نموذج مفروض. اختر أي ملف .gguf من جهازك أو ألصق رابط Hugging Face.",
+                        if (installedModels.isNotEmpty()) {
+                            "النماذج المثبتة:\n" + installedModels.joinToString("\n") { "• ${it.name} (${it.length() / (1024 * 1024)} MB)" }
+                        } else {
+                            "اختر أي ملف .gguf من جهازك وسيُنسخ تلقائياً إلى مجلد llama.cpp ليعمل أوفلاين فعلياً."
+                        },
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -636,47 +918,11 @@ private fun ModelsSubScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("اختيار ملف .gguf من الجهاز")
+                        Text("استيراد ملف .gguf من الجهاز")
                     }
-                    OutlinedTextField(
-                        value = hfUrlInput,
-                        onValueChange = {
-                            hfUrlInput = it
-                            onSettingsUpdate(settings.copy(localGgufHfUrl = it.trim()))
-                        },
-                        label = { Text("رابط Hugging Face (اختياري)", fontSize = 12.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-        }
-        item {
-            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("مفاتيح السحابة (Failover لا محدود)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                        TextButton(onClick = { showAddKey = true }) { Text("+ إضافة") }
-                    }
-                    if (settings.apiKeys.isEmpty()) {
-                        Text("لم تُضف مفاتيح بعد. يدعم OpenRouter وDeepSeek وGroq وQwen وGemini وOpenAI وClaude.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        settings.apiKeys.forEach { entry ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("${entry.provider.displayName} • ${entry.label}", fontSize = 12.sp)
-                                Text(
-                                    "حذف",
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.clickable {
-                                        onSettingsUpdate(settings.copy(apiKeys = settings.apiKeys.filterNot { it.id == entry.id }))
-                                    },
-                                )
-                            }
+                    if (installedModels.isNotEmpty()) {
+                        OutlinedButton(onClick = onTryLocalNow, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+                            Text("اختبار النموذج المحلي الآن")
                         }
                     }
                 }
@@ -694,29 +940,31 @@ private fun ModelsSubScreen(
                             },
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = proxyHost,
-                            onValueChange = {
-                                proxyHost = it
-                                onSettingsUpdate(settings.copy(proxy = settings.proxy.copy(host = it.trim())))
-                            },
-                            label = { Text("Host", fontSize = 12.sp) },
-                            singleLine = true,
-                            modifier = Modifier.weight(2f),
-                        )
-                        OutlinedTextField(
-                            value = proxyPort,
-                            onValueChange = {
-                                proxyPort = it
-                                it.toIntOrNull()?.let { p ->
-                                    onSettingsUpdate(settings.copy(proxy = settings.proxy.copy(port = p)))
-                                }
-                            },
-                            label = { Text("Port", fontSize = 12.sp) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = proxyHost,
+                                onValueChange = {
+                                    proxyHost = it
+                                    onSettingsUpdate(settings.copy(proxy = settings.proxy.copy(host = it.trim())))
+                                },
+                                label = { Text("Host", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(2f),
+                            )
+                            OutlinedTextField(
+                                value = proxyPort,
+                                onValueChange = {
+                                    proxyPort = it
+                                    it.toIntOrNull()?.let { p ->
+                                        onSettingsUpdate(settings.copy(proxy = settings.proxy.copy(port = p)))
+                                    }
+                                },
+                                label = { Text("Port", fontSize = 12.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
                     }
                 }
             }
@@ -756,7 +1004,11 @@ private fun ModelsSubScreen(
                             Surface(
                                 shape = CircleShape,
                                 color = if (newKeyProvider == p) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.clickable { newKeyProvider = p },
+                                modifier = Modifier.clickable {
+                                    newKeyProvider = p
+                                    newKeyModel = YazanCloudClient.defaultModelFor(p)
+                                    newKeyBaseUrl = p.defaultBaseUrl
+                                },
                             ) {
                                 Text(
                                     p.displayName,
@@ -767,12 +1019,31 @@ private fun ModelsSubScreen(
                             }
                         }
                     }
-                    OutlinedTextField(
-                        value = newKeyValue,
-                        onValueChange = { newKeyValue = it },
-                        label = { Text("API Key") },
-                        singleLine = true,
-                    )
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = newKeyValue,
+                                onValueChange = { newKeyValue = it },
+                                label = { Text("API Key") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = newKeyModel,
+                                onValueChange = { newKeyModel = it },
+                                label = { Text("Model Name") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = newKeyBaseUrl,
+                                onValueChange = { newKeyBaseUrl = it },
+                                label = { Text("Base URL") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -784,6 +1055,8 @@ private fun ModelsSubScreen(
                             provider = newKeyProvider,
                             label = "مفتاح ${settings.apiKeys.size + 1}",
                             apiKey = trimmed,
+                            baseUrl = newKeyBaseUrl.trim().ifEmpty { newKeyProvider.defaultBaseUrl },
+                            preferredModel = newKeyModel.trim().ifEmpty { YazanCloudClient.defaultModelFor(newKeyProvider) },
                             supportsAudioStt = newKeyProvider == YazanProviderType.GROQ || newKeyProvider == YazanProviderType.GEMINI,
                             supportsImageGen = newKeyProvider == YazanProviderType.GEMINI || newKeyProvider == YazanProviderType.OPENAI,
                         )
@@ -791,7 +1064,7 @@ private fun ModelsSubScreen(
                     }
                     newKeyValue = ""
                     showAddKey = false
-                }) { Text("حفظ") }
+                }) { Text("حفظ واختبار") }
             },
             dismissButton = {
                 TextButton(onClick = { showAddKey = false }) { Text("إلغاء") }
@@ -802,36 +1075,93 @@ private fun ModelsSubScreen(
 
 @Composable
 private fun AdbSubScreen(
+    onRequestRuntimePermissions: () -> Unit,
     onRunSelfBootstrap: () -> Unit,
     onRescanMdns: () -> Unit,
+    onStartOverlayBubble: () -> Unit,
+    onOpenFullOperit: () -> Unit,
 ) {
+    val context = LocalContext.current
     val state by YazanStateBus.state.collectAsState()
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("اتصال Wireless ADB المدمج (بدون Shizuku)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                Text(
-                    if (state.adbConnected) "متصل عبر mDNS: ${state.adbEndpoint}" else "بعد الاقتران الأول (6 أرقام)، يعيد يزن الاتصال تلقائياً عند وجود Wi-Fi.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Button(
-                    onClick = onRunSelfBootstrap,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("منح جميع الأذونات تلقائياً (Self-Bootstrap)")
-                }
-                Button(
-                    onClick = onRescanMdns,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentColor = MaterialTheme.colorScheme.onSurface),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("إعادة فحص منفذ mDNS")
+    var snap by remember { mutableStateOf(YazanPermissions.snapshot(context)) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("1. الأذونات الأساسية", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Button(
+                        onClick = {
+                            onRequestRuntimePermissions()
+                            snap = YazanPermissions.snapshot(context)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("طلب أذونات المايكروفون والإشعارات")
+                    }
+                    PermActionRow("الظهور فوق التطبيقات (Overlay)", snap.overlayGranted) { YazanPermissions.openOverlaySettings(context) }
+                    PermActionRow("إدارة جميع الملفات (PDF / GGUF)", snap.storageGranted) { YazanPermissions.openAllFilesSettings(context) }
+                    PermActionRow("البطارية (غير مقيد لـ One UI)", snap.batteryUnrestricted) { YazanPermissions.openBatterySettings(context) }
+                    PermActionRow("خدمة Accessibility", snap.accessibilityGranted) { YazanPermissions.openAccessibilitySettings(context) }
+                    PermActionRow("قراءة الإشعارات بالخلفية", snap.notificationListenerGranted) { YazanPermissions.openNotificationListenerSettings(context) }
                 }
             }
         }
+        item {
+            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("2. التصحيح اللاسلكي (Wireless ADB)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text(
+                        if (state.adbConnected) "✓ تم اكتشاف mDNS: ${state.adbEndpoint}"
+                        else "افتح خيارات المطور وفعّل التصحيح اللاسلكي (أو اربط Shizuku من مساحة Operit).",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { YazanPermissions.openDeveloperSettings(context) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
+                            Text("خيارات المطور", fontSize = 12.sp)
+                        }
+                        OutlinedButton(onClick = onRescanMdns, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp)) {
+                            Text("فحص mDNS", fontSize = 12.sp)
+                        }
+                    }
+                    Button(onClick = onRunSelfBootstrap, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                        Text("تشغيل Self-Bootstrap (منح كل الصلاحيات)")
+                    }
+                    OutlinedButton(onClick = onStartOverlayBubble, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                        Text("تشغيل الفقاعة فوق كل التطبيقات")
+                    }
+                    OutlinedButton(onClick = onOpenFullOperit, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                        Text("فتح مركز صلاحيات Shizuku / ADB الكامل")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermActionRow(title: String, granted: Boolean, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Text(
+            if (granted) "✓ ممنوح" else "تفعيل ‹",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (granted) Color(0xFF34D399) else MaterialTheme.colorScheme.primary,
+        )
     }
 }
 
@@ -845,19 +1175,112 @@ private fun MaintenanceSubScreen(onRun: (String) -> Unit) {
         item { ToolTile("📋", "سجل الانهيارات (logcat)", "قراءة آخر 80 سطراً", Modifier.fillMaxWidth()) { onRun("افحص سبب انهيار التطبيقات") } }
         item { ToolTile("🔋", "ملخص البطارية", "dumpsys battery", Modifier.fillMaxWidth()) { onRun("حالة البطارية") } }
         item { ToolTile("🧠", "ملخص الرام", "dumpsys meminfo", Modifier.fillMaxWidth()) { onRun("ذاكرة الجهاز") } }
-        item { ToolTile("🛡️", "تدقيق الخصوصية (AppOps)", "فحص وسحب الأذونات", Modifier.fillMaxWidth()) { onRun("دقّق أذونات الخصوصية") } }
+        item { ToolTile("🩺", "فحص يزن الذاتي", "Doctor", Modifier.fillMaxWidth()) { onRun("افحص نفسك") } }
     }
 }
 
 @Composable
-private fun ReaderSubScreen(onSummarize: () -> Unit) {
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("قارئ الكتب والـ PDF في الخلفية", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                Text("يدعم PDF / EPUB / TXT / DOCX وقراءة الشاشة مع تقليب الصفحات تلقائياً.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Button(onClick = onSummarize, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
-                    Text("لخّص الصفحة الحالية")
+private fun ReaderSubScreen(
+    onSpeak: (String) -> Unit,
+    onStopSpeak: () -> Unit,
+    onSummarizePage: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var doc by remember { mutableStateOf<YazanBookDocument?>(null) }
+    var currentPage by remember { mutableIntStateOf(0) }
+    var isLoading by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var isReading by remember { mutableStateOf(false) }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            isLoading = true
+            errorMsg = null
+            scope.launch {
+                val res = YazanPdfEngine.loadDocument(context, uri)
+                isLoading = false
+                res.onSuccess {
+                    doc = it
+                    currentPage = 0
+                }.onFailure {
+                    errorMsg = it.message ?: "فشل فتح الملف"
+                }
+            }
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (doc == null) {
+            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("قارئ PDF وTXT الفعلي (PDFBox)", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                    Text("اختر أي ملف PDF أو TXT من جهازك لاستخراج النص وقراءته صوتياً أو تلخيصه.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Button(
+                        onClick = { picker.launch(arrayOf("application/pdf", "text/plain")) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text(if (isLoading) "جارٍ استخراج الصفحات..." else "اختيار ملف PDF أو TXT")
+                    }
+                    errorMsg?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        } else {
+            val loaded = doc!!
+            val pageText = loaded.pages.getOrElse(currentPage) { "" }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("${loaded.title} (${currentPage + 1}/${loaded.totalPages})", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(
+                    "ملف آخر",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.clickable { picker.launch(arrayOf("application/pdf", "text/plain")) },
+                )
+            }
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
+                LazyColumn(contentPadding = PaddingValues(16.dp)) {
+                    item {
+                        Text(pageText, fontSize = 14.sp, lineHeight = 24.sp)
+                    }
+                }
+            }
+            if (loaded.totalPages > 1) {
+                Slider(
+                    value = currentPage.toFloat(),
+                    onValueChange = { currentPage = it.toInt().coerceIn(0, loaded.totalPages - 1) },
+                    valueRange = 0f..(loaded.totalPages - 1).toFloat(),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 12.dp)) {
+                Button(
+                    onClick = {
+                        if (isReading) {
+                            onStopSpeak()
+                            isReading = false
+                        } else {
+                            onSpeak(pageText)
+                            isReading = true
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text(if (isReading) "إيقاف القراءة" else "قراءة صوتية")
+                }
+                OutlinedButton(
+                    onClick = { onSummarizePage(pageText) },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text("لخّص الصفحة")
                 }
             }
         }
@@ -865,53 +1288,122 @@ private fun ReaderSubScreen(onSummarize: () -> Unit) {
 }
 
 @Composable
-private fun DubbingSubScreen(initialBuffer: Float, onBufferChange: (Float) -> Unit) {
+private fun DubbingSubScreen(
+    initialBuffer: Float,
+    onBufferChange: (Float) -> Unit,
+    onTranslateSubtitle: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var bufferSec by remember { mutableFloatStateOf(initialBuffer) }
-    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("تأخير المزامنة (Buffer): ${"%.1f".format(bufferSec)} ثوانٍ", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                Slider(
-                    value = bufferSec,
-                    onValueChange = {
-                        bufferSec = it
-                        onBufferChange(it)
-                    },
-                    valueRange = 2f..8f,
-                )
-                Text("يسبق الصوت الفيديو ليتم تفريغه وترجمته ودبلجته ثم يُعرضان معاً بدقة.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    var videoInfo by remember { mutableStateOf<String?>(null) }
+    var subtitleInput by remember { mutableStateOf("") }
+
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch(Dispatchers.IO) {
+                val info = runCatching {
+                    val retriever = MediaMetadataRetriever()
+                    retriever.setDataSource(context, uri)
+                    val durMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                    val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH) ?: "?"
+                    val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT) ?: "?"
+                    retriever.release()
+                    val mins = durMs / 60000
+                    val secs = (durMs / 1000) % 60
+                    "الملف: ${uri.lastPathSegment?.substringAfterLast('/')}\nالمدة: ${mins}:${"%02d".format(secs)} • الدقة: ${w}x${h}"
+                }.getOrElse { "تعذّر قراءة بيانات الفيديو: ${it.message}" }
+                withContext(Dispatchers.Main) { videoInfo = info }
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("تأخير المزامنة (Buffer): ${"%.1f".format(bufferSec)} ثوانٍ", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Slider(
+                        value = bufferSec,
+                        onValueChange = {
+                            bufferSec = it
+                            onBufferChange(it)
+                        },
+                        valueRange = 2f..8f,
+                    )
+                    Button(
+                        onClick = { videoPicker.launch(arrayOf("video/*")) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("اختيار ملف فيديو من الجهاز")
+                    }
+                    videoInfo?.let {
+                        Text(it, fontSize = 12.sp, color = Color(0xFF34D399))
+                    }
+                }
+            }
+        }
+        item {
+            Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("ترجمة نص/حوار للدبلجة الفورية", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    OutlinedTextField(
+                        value = subtitleInput,
+                        onValueChange = { subtitleInput = it },
+                        placeholder = { Text("ألصق مقطع SRT أو جملة إنجليزية...") },
+                        modifier = Modifier.fillMaxWidth().height(100.dp),
+                    )
+                    Button(
+                        onClick = { if (subtitleInput.isNotBlank()) onTranslateSubtitle(subtitleInput) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Text("ترجم وجهّز للدبلجة")
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun DoctorSubScreen() {
+private fun DoctorSubScreen(onFixPermissions: () -> Unit) {
     val context = LocalContext.current
     val items = remember { YazanDoctor.run(context) }
     LazyColumn(
         modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        items.forEach { item ->
-            item {
-                Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(14.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(item.titleAr, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                            Text(item.detailAr, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Text(
-                            text = if (item.ok) "✓" else "!",
-                            fontWeight = FontWeight.Bold,
-                            color = if (item.ok) Color(0xFF34D399) else Color(0xFFF59E0B),
-                        )
+        items(items) { item ->
+            Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(item.titleAr, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        Text(item.detailAr, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                    Text(
+                        text = if (item.ok) "✓" else "!",
+                        fontWeight = FontWeight.Bold,
+                        color = if (item.ok) Color(0xFF34D399) else Color(0xFFF59E0B),
+                    )
                 }
+            }
+        }
+        item {
+            Button(
+                onClick = onFixPermissions,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text("إصلاح الأذونات الناقصة")
             }
         }
     }

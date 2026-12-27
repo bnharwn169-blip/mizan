@@ -1,29 +1,38 @@
 package com.yazan.core.bridge
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
-import com.ai.assistance.operit.api.chat.EnhancedAIService
+import android.os.Build
+import com.ai.assistance.operit.api.chat.llmprovider.LlamaProvider
 import com.ai.assistance.operit.core.chat.hooks.PromptTurn
 import com.ai.assistance.operit.core.chat.hooks.PromptTurnKind
 import com.ai.assistance.operit.core.tools.system.AndroidShellExecutor
-import com.ai.assistance.operit.data.model.FunctionType
+import com.ai.assistance.operit.core.tools.system.shell.ShellExecutorFactory
 import com.ai.assistance.operit.data.preferences.WakeWordPreferences
+import com.ai.assistance.operit.services.FloatingChatService
 import com.yazan.core.adb.MdnsAutoReconnect
 import com.yazan.core.adb.SelfBootstrap
+import com.yazan.core.adb.YazanPermissions
+import com.yazan.core.config.YazanApiKeyEntry
 import com.yazan.core.config.YazanConfig
 import com.yazan.core.config.YazanSettings
+import com.yazan.core.llm.LocalGgufImporter
+import com.yazan.core.llm.YazanCloudClient
+import com.yazan.core.llm.YazanHttpException
+import com.yazan.core.llm.YazanLlmMessage
 import com.yazan.core.routing.KeyPoolManager
 import com.yazan.core.routing.TaskRouter
-import com.yazan.core.routing.YazanTaskType
 import com.yazan.core.safety.DryRunConfirm
 import com.yazan.core.safety.SafeModeController
 import com.yazan.core.safety.YazanDoctor
+import com.yazan.core.state.YazanChatMessage
 import com.yazan.core.state.YazanEvent
 import com.yazan.core.state.YazanPhase
 import com.yazan.core.state.YazanStateBus
 import com.yazan.core.tools.ClipboardTool
-import com.yazan.core.tools.LazyToolRegistry
 import com.yazan.core.tools.MaintenanceTools
+import com.yazan.core.tools.YazanToolExecutor
 import com.yazan.core.voice.StreamingTts
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -31,14 +40,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
 
 /**
- * Connects Yazan's calm v2 UI and com.yazan.core.* intelligence layer directly
- * into Operit 1's live native engines (EnhancedAIService, AndroidShellExecutor,
- * WakeWordPreferences, and TTS) with zero bloat.
+ * Full, live runtime bridge for Yazan v1.1.0:
+ * - Real HTTP/SSE cloud chat + tool-calling + automatic key failover (works immediately with DeepSeek, OpenRouter, Groq, Gemini, OpenAI, Claude, Qwen, Custom)
+ * - Real local .gguf copy & LlamaProvider inference with automatic idle unloading
+ * - Real permission checks, Shizuku/ADB Shell execution, Self-Bootstrap, and system FloatingChatService overlay
  */
 class YazanRuntimeBridge(context: Context) {
     private val appContext = context.applicationContext
@@ -52,7 +65,10 @@ class YazanRuntimeBridge(context: Context) {
     }
 
     private var activeJob: Job? = null
+    private var idleUnloadJob: Job? = null
     private var eventCollectorJob: Job? = null
+    private var activeLlamaProvider: LlamaProvider? = null
+    private var activeLlamaModelName: String? = null
     private var pendingCommandAfterConfirm: String? = null
 
     fun start() {
@@ -62,6 +78,7 @@ class YazanRuntimeBridge(context: Context) {
         val settings = config.load()
         YazanStateBus.setBubbleVisible(settings.bubbleDefaultVisible)
         YazanStateBus.setWakeWordListening(true)
+        refreshLiveStatuses()
 
         scope.launch {
             runCatching {
@@ -78,9 +95,7 @@ class YazanRuntimeBridge(context: Context) {
                         activeJob?.cancel()
                         activeJob = null
                         tts.stop()
-                        runCatching {
-                            EnhancedAIService.getInstance(appContext).cancelConversation()
-                        }
+                        runCatching { activeLlamaProvider?.cancelStreaming() }
                         YazanStateBus.emitToast("تم إيقاف المهمة فوراً")
                     }
                     is YazanEvent.VoiceCommand -> executeCommand(event.text)
@@ -94,21 +109,90 @@ class YazanRuntimeBridge(context: Context) {
         }
     }
 
+    fun refreshLiveStatuses() {
+        val snap = YazanPermissions.snapshot(appContext)
+        YazanStateBus.setAccessibilityActive(snap.accessibilityGranted)
+        val settings = config.load()
+        val label = when {
+            settings.apiKeys.any { it.enabled && it.apiKey.isNotBlank() } -> {
+                val first = settings.apiKeys.first { it.enabled && it.apiKey.isNotBlank() }
+                first.provider.displayName
+            }
+            LocalGgufImporter.listInstalledModels().isNotEmpty() -> "محلي (GGUF)"
+            else -> "أضف مفتاح API"
+        }
+        YazanStateBus.setActiveProvider(label)
+    }
+
     fun restartMdnsScan() {
         mdns.stop()
         mdns.start()
         YazanStateBus.emitToast("جارٍ البحث عن منفذ Wireless Debugging...")
     }
 
-    fun saveSelectedLocalGguf(uri: Uri) {
-        val current = config.load()
-        config.save(current.copy(localGgufFileUri = uri.toString()))
-        YazanStateBus.emitToast("تم حفظ ملف النموذج المحلي")
+    fun startSystemFloatingOverlay() {
+        if (!YazanPermissions.snapshot(appContext).overlayGranted) {
+            YazanStateBus.emitToast("امنح إذن الظهور فوق التطبيقات أولاً")
+            YazanPermissions.openOverlaySettings(appContext)
+            return
+        }
+        runCatching {
+            val intent = Intent(appContext, FloatingChatService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                appContext.startForegroundService(intent)
+            } else {
+                appContext.startService(intent)
+            }
+            YazanStateBus.emitToast("تم تشغيل الفقاعة العائمة فوق كل التطبيقات")
+        }.onFailure {
+            YazanStateBus.emitToast("تعذّر تشغيل الخدمة العائمة: ${it.message}")
+        }
+    }
+
+    fun importLocalGguf(uri: Uri) {
+        scope.launch {
+            YazanStateBus.setPhase(YazanPhase.RUNNING, "استيراد نموذج GGUF")
+            val result = LocalGgufImporter.importGguf(appContext, uri)
+            result.onSuccess { imported ->
+                val updated = config.load().copy(localGgufFileUri = imported.absolutePath)
+                config.save(updated)
+                refreshLiveStatuses()
+                YazanStateBus.setPhase(YazanPhase.IDLE)
+                postAssistantMessage(
+                    text = "تم تثبيت النموذج المحلي بنجاح:\n${imported.fileName} (${imported.sizeBytes / (1024 * 1024)} MB)\nالمسار: ${imported.absolutePath}",
+                    meta = "GGUF جاهز",
+                )
+            }.onFailure { err ->
+                YazanStateBus.setPhase(YazanPhase.ERROR)
+                postAssistantMessage(
+                    text = "فشل استيراد النموذج المحلي: ${err.message}",
+                    meta = "خطأ استيراد",
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun testApiKey(entry: YazanApiKeyEntry, onResult: (String) -> Unit) {
+        scope.launch {
+            val res = YazanCloudClient.testKey(entry, config.load().proxy)
+            val msg = res.getOrElse { "✗ ${it.message ?: "فشل الاتصال"}" }
+            withContext(Dispatchers.Main) { onResult(msg) }
+        }
+    }
+
+    fun speakText(text: String) {
+        tts.speakNow(text.take(1200), flush = true)
+    }
+
+    fun stopSpeaking() {
+        tts.stop()
     }
 
     fun updateSettings(transform: (YazanSettings) -> YazanSettings): YazanSettings {
         val updated = transform(config.load())
         config.save(updated)
+        refreshLiveStatuses()
         scope.launch {
             runCatching { wakePrefs.saveWakePhrase(updated.wakeWord.ifBlank { "يزن" }) }
         }
@@ -120,38 +204,51 @@ class YazanRuntimeBridge(context: Context) {
         YazanStateBus.clearStopFlag()
         YazanStateBus.setPhase(YazanPhase.RUNNING, "تهيئة الأذونات تلقائياً")
         activeJob = scope.launch {
-            val script = SelfBootstrap.buildJoinedScript(appContext.packageName)
-            val result = AndroidShellExecutor.executeShellCommand(script)
-            val digest = if (result.success) {
-                "تم منح الأذونات الأساسية وتعطيل Phantom Process Killer بنجاح."
-            } else {
-                "تعذّر التنفيذ التلقائي: ${result.stderr.ifBlank { "اربط Wireless ADB أو Shizuku أولاً" }}"
+            val (executor, perm) = ShellExecutorFactory.getHighestAvailableExecutor(appContext)
+            if (!executor.isAvailable() || !perm.granted) {
+                YazanStateBus.setPhase(YazanPhase.IDLE)
+                postAssistantMessage(
+                    text = "لم أجد صلاحية Shizuku أو Wireless ADB فعّالة بعد (${executor.getPermissionLevel()}: ${perm.reason}).\nافتح خيارات المطور ← التصحيح اللاسلكي أو فعّل Shizuku من مساحة العمل الكاملة، ثم اضغط منح الأذونات مرة أخرى.",
+                    meta = "يحتاج صلاحية",
+                    isError = true,
+                )
+                return@launch
             }
+            val script = SelfBootstrap.buildJoinedScript(appContext.packageName)
+            val res = executor.executeCommand(script)
+            refreshLiveStatuses()
             YazanStateBus.setPhase(YazanPhase.IDLE)
-            YazanStateBus.emitDigest(digest)
+            if (res.success) {
+                postAssistantMessage("تم منح جميع الأذونات التلقائية وتعطيل Phantom Process Killer بنجاح عبر ${executor.getPermissionLevel()}.", meta = "Self-Bootstrap ✓")
+            } else {
+                postAssistantMessage("تنفّذ جزئياً أو فشل:\n${res.stderr.ifBlank { res.stdout }}", meta = "تنبيه", isError = true)
+            }
         }
     }
 
-    fun executeCommand(rawPrompt: String) {
+    fun executeCommand(rawPrompt: String, forceLocal: Boolean = false) {
         val prompt = rawPrompt.trim()
         if (prompt.isEmpty()) return
 
-        // Handle confirmation reply for pending sensitive action
+        // Confirmation reply for sensitive command
         pendingCommandAfterConfirm?.let { pending ->
             val lower = prompt.lowercase()
             if (lower == "نعم" || lower == "موافق" || lower == "yes" || lower == "ok") {
                 pendingCommandAfterConfirm = null
+                postUserMessage(prompt)
                 runShellDirect(pending)
                 return
             } else if (lower == "لا" || lower == "إلغاء" || lower == "no" || lower == "cancel") {
                 pendingCommandAfterConfirm = null
-                YazanStateBus.emitDigest("تم إلغاء العملية الحساسة.")
+                postUserMessage(prompt)
+                postAssistantMessage("تم إلغاء العملية الحساسة.", meta = "أمان")
                 return
             }
         }
 
         if (YazanStateBus.handleSpokenControl(prompt)) return
 
+        postUserMessage(prompt)
         val lower = prompt.lowercase()
 
         // Fast zero-token local handlers
@@ -160,19 +257,19 @@ class YazanRuntimeBridge(context: Context) {
                 val items = YazanDoctor.run(appContext)
                 val okCount = items.count { it.ok }
                 val report = buildString {
-                    appendLine("نتيجة الفحص: $okCount/${items.size} جاهز")
+                    appendLine("نتيجة الفحص: $okCount / ${items.size} جاهز")
                     items.forEach { appendLine("${if (it.ok) "✓" else "!"} ${it.titleAr}: ${it.detailAr}") }
                 }.trim()
-                YazanStateBus.emitDigest(report)
+                postAssistantMessage(report, meta = "Doctor")
                 return
             }
             lower.contains("وضع آمن") || lower.contains("safe mode") -> {
                 val enabled = SafeModeController.toggle(appContext)
-                YazanStateBus.emitDigest(if (enabled) "تم تفعيل الوضع الآمن." else "تم إيقاف الوضع الآمن واستعادة الصلاحيات.")
+                postAssistantMessage(if (enabled) "تم تفعيل الوضع الآمن." else "تم إيقاف الوضع الآمن واستعادة الصلاحيات.", meta = "Safe Mode")
                 return
             }
             lower.contains("نظّف الكاش") || lower.contains("نظف الكاش") || lower.contains("trim cache") -> {
-                runShellDirect(MaintenanceTools.TRIM_CACHES, "تم تنظيف الكاش المؤقت بنجاح.")
+                runShellDirect(MaintenanceTools.TRIM_CACHES, "تم تنظيف الكاش المؤقت.")
                 return
             }
             lower.contains("انهيار") || lower.contains("crash") || lower.contains("logcat") -> {
@@ -189,7 +286,23 @@ class YazanRuntimeBridge(context: Context) {
             }
         }
 
-        // Enrich with clipboard automatically when requested
+        if (lower.startsWith("shell:") || lower.startsWith("adb:")) {
+            val rawCmd = prompt.substringAfter(":").trim()
+            val confirm = DryRunConfirm.inspectShellCommand(rawCmd)
+            if (confirm != null) {
+                pendingCommandAfterConfirm = rawCmd
+                postAssistantMessage(confirm.summaryAr, meta = "تأكيد أمان")
+                return
+            }
+            runShellDirect(rawCmd)
+            return
+        }
+
+        activeJob?.cancel()
+        YazanStateBus.clearStopFlag()
+        YazanStateBus.setPhase(YazanPhase.THINKING, prompt.take(36))
+
+        val settings = config.load()
         val effectivePrompt = if (listOf("المنسوخ", "حافظة", "clipboard").any { lower.contains(it) }) {
             val clip = ClipboardTool.readText(appContext)
             if (clip != null) "$prompt\n\n[محتوى الحافظة]:\n$clip" else prompt
@@ -197,90 +310,237 @@ class YazanRuntimeBridge(context: Context) {
             prompt
         }
 
-        // Check destructive shell guard if user passed raw shell syntax
-        if (lower.startsWith("shell:") || lower.startsWith("adb:")) {
-            val rawCmd = effectivePrompt.substringAfter(":").trim()
-            val confirm = DryRunConfirm.inspectShellCommand(rawCmd)
-            if (confirm != null) {
-                pendingCommandAfterConfirm = rawCmd
-                YazanStateBus.emitDigest(confirm.summaryAr)
-                return
-            }
-            runShellDirect(rawCmd)
+        val cloudKeys = if (forceLocal) {
+            emptyList()
+        } else {
+            keyPoolManager.orderedCandidates(
+                allKeys = settings.apiKeys,
+                taskType = TaskRouter.classify(effectivePrompt),
+                smartRouting = settings.smartTaskRouting,
+            )
+        }
+
+        if (cloudKeys.isEmpty()) {
+            // Try real local GGUF model via LlamaProvider
+            runLocalLlama(effectivePrompt, settings)
             return
         }
 
-        // Dispatch to Operit's real streaming AIService with task routing & lazy tool filtering
-        activeJob?.cancel()
-        YazanStateBus.clearStopFlag()
-        YazanStateBus.setPhase(YazanPhase.THINKING, effectivePrompt.take(40))
+        val replyId = UUID.randomUUID().toString()
+        YazanStateBus.appendMessage(
+            YazanChatMessage(
+                id = replyId,
+                isUser = false,
+                text = "",
+                meta = "جارٍ الاتصال...",
+                isStreaming = true,
+            )
+        )
 
         activeJob = scope.launch {
-            val settings = config.load()
-            val taskType = TaskRouter.classify(effectivePrompt)
-            val selectedTools = LazyToolRegistry.selectRelevant(effectivePrompt, taskType)
-            val orderedKeys = keyPoolManager.orderedCandidates(
-                allKeys = settings.apiKeys,
-                taskType = taskType,
-                smartRouting = settings.smartTaskRouting,
-            )
-            val activeLabel = orderedKeys.firstOrNull()?.let { "${it.provider.displayName}" } ?: "Operit"
-            YazanStateBus.setActiveProvider(activeLabel)
+            val priorHistory = YazanStateBus.state.value.messages
+                .filter { it.id != replyId && !it.isError && it.text.isNotBlank() }
+                .takeLast(12)
+                .dropLast(1) // exclude current user msg (appended below)
+                .map { YazanLlmMessage(if (it.isUser) "user" else "assistant", it.text) }
 
-            val toolSummary = selectedTools.joinToString("\n") { "- ${it.id}: ${it.description}" }
-            val systemText = buildString {
-                appendLine(YazanConfig.HERMES_SYSTEM_PROMPT.trim())
-                appendLine()
-                appendLine("[الأدوات المختارة لهذه المهمة فقط — Lazy Tool Loading]:")
-                appendLine(toolSummary)
-                appendLine()
-                appendLine("[نوع المهمة]: ${taskType.labelAr} | [الحد الأقصى للخطوات]: ${settings.maxAgentSteps}")
+            val conversation = mutableListOf(
+                YazanLlmMessage("system", YazanConfig.HERMES_SYSTEM_PROMPT.trim()),
+            ).apply {
+                addAll(priorHistory)
+                add(YazanLlmMessage("user", effectivePrompt))
             }
 
-            val history = listOf(
-                PromptTurn(kind = PromptTurnKind.SYSTEM, content = systemText),
-                PromptTurn(kind = PromptTurnKind.USER, content = effectivePrompt),
-            )
+            val errors = mutableListOf<String>()
+            var succeeded = false
+            val toolSchemas = YazanToolExecutor.buildOpenAiToolSchemas()
 
-            val functionType = when (taskType) {
-                YazanTaskType.VISION -> FunctionType.UI_CONTROLLER
-                YazanTaskType.AUDIO_STT -> FunctionType.AUDIO_RECOGNITION
-                YazanTaskType.RESEARCH -> FunctionType.SUMMARY
-                else -> FunctionType.CHAT
+            for (entry in cloudKeys) {
+                if (YazanStateBus.isStopRequested()) break
+                val label = entry.provider.displayName
+                YazanStateBus.setActiveProvider(label)
+                YazanStateBus.setPhase(YazanPhase.RUNNING, label)
+                YazanStateBus.updateMessage(replyId) {
+                    it.copy(text = "", meta = "$label • جارٍ الرد...", isStreaming = true, isError = false)
+                }
+
+                try {
+                    val streamed = StringBuilder()
+                    var steps = 0
+                    val maxSteps = settings.maxAgentSteps.coerceIn(1, 20)
+                    var modelUsed = entry.preferredModel.ifBlank { YazanCloudClient.defaultModelFor(entry.provider) }
+
+                    while (steps < maxSteps && !YazanStateBus.isStopRequested()) {
+                        steps++
+                        val result = YazanCloudClient.chatStream(
+                            entry = entry,
+                            proxyConfig = settings.proxy,
+                            messages = conversation,
+                            tools = if (steps < maxSteps) toolSchemas else null,
+                            onChunk = { chunk ->
+                                if (YazanStateBus.isStopRequested()) throw CancellationException("Stopped")
+                                streamed.append(chunk)
+                                YazanStateBus.updateMessage(replyId) {
+                                    it.copy(text = streamed.toString(), meta = "$label • $modelUsed", isStreaming = true)
+                                }
+                            },
+                        )
+                        modelUsed = result.modelUsed
+
+                        if (result.toolCalls.isEmpty()) {
+                            break
+                        }
+
+                        // Execute real Android tool calls and loop back cleanly
+                        conversation.add(YazanLlmMessage("assistant", result.text.ifBlank { "(تنفيذ أداة)" }))
+                        for (tc in result.toolCalls) {
+                            streamed.append("\n\n[أداة: ${tc.name}]\n")
+                            YazanStateBus.updateMessage(replyId) {
+                                it.copy(text = streamed.toString(), meta = "تنفيذ ${tc.name}...")
+                            }
+                            val toolOutput = YazanToolExecutor.execute(appContext, tc)
+                            streamed.append("النتيجة: ${toolOutput.take(400)}\n")
+                            YazanStateBus.updateMessage(replyId) {
+                                it.copy(text = streamed.toString(), meta = "$label • $modelUsed")
+                            }
+                            conversation.add(YazanLlmMessage("user", "[نتيجة الأداة ${tc.name}]:\n$toolOutput"))
+                        }
+                    }
+
+                    keyPoolManager.circuitBreaker.recordSuccess(entry.id)
+                    val finalText = streamed.toString().trim().ifEmpty { "تم التنفيذ." }
+                    YazanStateBus.updateMessage(replyId) {
+                        it.copy(text = finalText, meta = "$label • $modelUsed", isStreaming = false, isError = false)
+                    }
+                    YazanStateBus.setPhase(YazanPhase.IDLE)
+                    succeeded = true
+                    break
+                } catch (c: CancellationException) {
+                    YazanStateBus.updateMessage(replyId) {
+                        it.copy(text = it.text.ifBlank { "تم الإيقاف." }, meta = "متوقف", isStreaming = false)
+                    }
+                    YazanStateBus.setPhase(YazanPhase.IDLE)
+                    throw c
+                } catch (err: Throwable) {
+                    val code = if (err is YazanHttpException) err.statusCode else 500
+                    keyPoolManager.circuitBreaker.recordFailure(entry.id, code)
+                    errors.add(err.message ?: "$label: فشل الاتصال")
+                }
             }
 
-            val fullReply = StringBuilder()
+            if (!succeeded && !YazanStateBus.isStopRequested()) {
+                val installed = LocalGgufImporter.listInstalledModels()
+                if (installed.isNotEmpty()) {
+                    YazanStateBus.updateMessage(replyId) {
+                        it.copy(text = "تعذّرت السحابة — جارٍ التحول التلقائي للنموذج المحلي ${installed.first().name}...", meta = "Failover محلي")
+                    }
+                    runLocalLlama(effectivePrompt, settings, replyId)
+                } else {
+                    YazanStateBus.setPhase(YazanPhase.ERROR)
+                    YazanStateBus.updateMessage(replyId) {
+                        it.copy(
+                            text = "فشلت جميع المفاتيح السحابية:\n${errors.joinToString("\n")}",
+                            meta = "خطأ اتصال",
+                            isError = true,
+                            isStreaming = false,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun runLocalLlama(prompt: String, settings: YazanSettings, existingReplyId: String? = null) {
+        val modelFile: File? = settings.localGgufFileUri
+            .takeIf { it.isNotBlank() && File(it).exists() }
+            ?.let { File(it) }
+            ?: LocalGgufImporter.listInstalledModels().firstOrNull()
+
+        val replyId = existingReplyId ?: UUID.randomUUID().toString().also { id ->
+            YazanStateBus.appendMessage(YazanChatMessage(id, false, "", "نموذج محلي...", isStreaming = true))
+        }
+
+        if (modelFile == null) {
+            YazanStateBus.setPhase(YazanPhase.ERROR)
+            YazanStateBus.updateMessage(replyId) {
+                it.copy(
+                    text = "لا يوجد مفتاح API فعّال ولا ملف .gguf مستورد داخل التطبيق.\nاذهب إلى: الإعدادات ← النماذج والمفاتيح لإضافة مفتاح (مثل DeepSeek) أو استيراد ملف .gguf.",
+                    meta = "بحاجة لإعداد",
+                    isError = true,
+                    isStreaming = false,
+                )
+            }
+            return
+        }
+
+        activeJob = scope.launch {
             try {
-                val aiService = EnhancedAIService.getAIServiceForFunction(appContext, functionType)
-                YazanStateBus.setPhase(YazanPhase.RUNNING, taskType.labelAr)
-                val stream = aiService.sendMessage(
+                YazanStateBus.setActiveProvider(modelFile.name.take(18))
+                YazanStateBus.setPhase(YazanPhase.RUNNING, "تشغيل محلي GGUF")
+                YazanStateBus.updateMessage(replyId) {
+                    it.copy(text = "جارٍ تحميل ${modelFile.name} داخل llama.cpp...", meta = "محلي", isStreaming = true)
+                }
+
+                val provider = if (activeLlamaModelName == modelFile.name && activeLlamaProvider != null) {
+                    activeLlamaProvider!!
+                } else {
+                    activeLlamaProvider?.release()
+                    LlamaProvider(
+                        context = appContext,
+                        modelName = modelFile.name,
+                        sessionConfig = LocalGgufImporter.s24FeConfig(),
+                    ).also {
+                        activeLlamaProvider = it
+                        activeLlamaModelName = modelFile.name
+                    }
+                }
+
+                val buf = StringBuilder()
+                val stream = provider.sendMessage(
                     context = appContext,
-                    chatHistory = history,
+                    chatHistory = listOf(
+                        PromptTurn(PromptTurnKind.SYSTEM, YazanConfig.HERMES_SYSTEM_PROMPT.trim()),
+                        PromptTurn(PromptTurnKind.USER, prompt),
+                    ),
                     stream = true,
                 )
                 stream.collect { chunk ->
-                    if (YazanStateBus.isStopRequested()) throw CancellationException("User stop")
-                    fullReply.append(chunk)
-                    withContext(Dispatchers.Main) {
-                        tts.appendToken(chunk)
+                    if (YazanStateBus.isStopRequested()) throw CancellationException("Stopped")
+                    buf.append(chunk)
+                    YazanStateBus.updateMessage(replyId) {
+                        it.copy(text = buf.toString(), meta = "محلي • ${modelFile.name}", isStreaming = true)
                     }
                 }
-                withContext(Dispatchers.Main) { tts.flushRemaining() }
-                orderedKeys.firstOrNull()?.let { keyPoolManager.circuitBreaker.recordSuccess(it.id) }
-                val finalText = fullReply.toString().trim().ifEmpty { "تم تنفيذ الأمر." }
-                YazanStateBus.setPhase(YazanPhase.IDLE)
-                YazanStateBus.emitDigest(finalText.take(600))
-            } catch (cancel: CancellationException) {
-                YazanStateBus.setPhase(YazanPhase.IDLE)
-                throw cancel
-            } catch (error: Throwable) {
-                orderedKeys.firstOrNull()?.let {
-                    val code = if (error.message?.contains("429") == true) 429 else 500
-                    keyPoolManager.circuitBreaker.recordFailure(it.id, code)
+
+                YazanStateBus.updateMessage(replyId) {
+                    it.copy(text = buf.toString().trim().ifEmpty { "(رد فارغ من النموذج المحلي)" }, meta = "محلي • ${modelFile.name}", isStreaming = false)
                 }
+                YazanStateBus.setPhase(YazanPhase.IDLE)
+                scheduleIdleLlamaUnload(settings.autoUnloadLocalMinutes)
+            } catch (c: CancellationException) {
+                YazanStateBus.setPhase(YazanPhase.IDLE)
+                throw c
+            } catch (err: Throwable) {
                 YazanStateBus.setPhase(YazanPhase.ERROR)
-                YazanStateBus.emitDigest("حدث خطأ أثناء الاتصال بالنموذج: ${error.message ?: "تحقق من الإعدادات أو البروكسي"}")
+                YazanStateBus.updateMessage(replyId) {
+                    it.copy(
+                        text = "تعذّر تشغيل النموذج المحلي ${modelFile.name}: ${err.message}",
+                        meta = "خطأ محلي",
+                        isError = true,
+                        isStreaming = false,
+                    )
+                }
             }
+        }
+    }
+
+    private fun scheduleIdleLlamaUnload(minutes: Int) {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = scope.launch {
+            delay(minutes.coerceAtLeast(1) * 60_000L)
+            activeLlamaProvider?.release()
+            activeLlamaProvider = null
+            activeLlamaModelName = null
         }
     }
 
@@ -289,22 +549,44 @@ class YazanRuntimeBridge(context: Context) {
         YazanStateBus.clearStopFlag()
         YazanStateBus.setPhase(YazanPhase.RUNNING, command.take(36))
         activeJob = scope.launch {
-            val res = AndroidShellExecutor.executeShellCommand(command)
+            val (executor, perm) = ShellExecutorFactory.getHighestAvailableExecutor(appContext)
+            if (!executor.isAvailable() || !perm.granted) {
+                YazanStateBus.setPhase(YazanPhase.ERROR)
+                postAssistantMessage(
+                    text = "صلاحية Shell غير متاحة (${executor.getPermissionLevel()}: ${perm.reason}).\nافتح الإعدادات ← Wireless ADB والأذونات لربط Shizuku أو التصحيح اللاسلكي.",
+                    meta = "صلاحية مطلوبة",
+                    isError = true,
+                )
+                return@launch
+            }
+            val res = executor.executeCommand(command)
             val body = if (res.success) {
-                val out = res.stdout.trim().take(500)
+                val out = res.stdout.trim().take(1500)
                 if (prefix != null && out.isNotEmpty()) "$prefix\n$out"
                 else prefix ?: out.ifEmpty { "تم التنفيذ بنجاح." }
             } else {
-                "تعذّر التنفيذ: ${res.stderr.ifBlank { "تحقق من اتصال Wireless ADB / Shizuku" }}"
+                "فشل التنفيذ (${res.exitCode}): ${res.stderr.ifBlank { res.stdout }}"
             }
             YazanStateBus.setPhase(YazanPhase.IDLE)
-            YazanStateBus.emitDigest(body)
+            postAssistantMessage(body, meta = "${executor.getPermissionLevel()}", isError = !res.success)
         }
+    }
+
+    private fun postUserMessage(text: String) {
+        YazanStateBus.appendMessage(YazanChatMessage(UUID.randomUUID().toString(), true, text))
+    }
+
+    private fun postAssistantMessage(text: String, meta: String = "", isError: Boolean = false) {
+        YazanStateBus.appendMessage(
+            YazanChatMessage(UUID.randomUUID().toString(), false, text, meta = meta, isError = isError)
+        )
     }
 
     fun release() {
         activeJob?.cancel()
+        idleUnloadJob?.cancel()
         eventCollectorJob?.cancel()
+        activeLlamaProvider?.release()
         mdns.stop()
         tts.shutdown()
         scope.cancel()

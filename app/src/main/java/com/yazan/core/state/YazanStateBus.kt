@@ -26,6 +26,15 @@ data class BackgroundTaskStatus(
     val isDone: Boolean = false,
 )
 
+data class YazanChatMessage(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val meta: String = "",
+    val isError: Boolean = false,
+    val isStreaming: Boolean = false,
+)
+
 data class YazanRuntimeState(
     val phase: YazanPhase = YazanPhase.IDLE,
     val bubbleVisible: Boolean = true,
@@ -38,6 +47,7 @@ data class YazanRuntimeState(
     val activeProviderLabel: String = "تلقائي",
     val activeTaskTitle: String? = null,
     val lastVoiceDigest: String? = null,
+    val messages: List<YazanChatMessage> = emptyList(),
     val backgroundTasks: List<BackgroundTaskStatus> = emptyList(),
 )
 
@@ -120,6 +130,24 @@ object YazanStateBus {
         _state.update { current ->
             current.copy(backgroundTasks = current.backgroundTasks.filterNot { it.id == id })
         }
+    }
+
+    fun appendMessage(message: YazanChatMessage) {
+        _state.update { current ->
+            current.copy(messages = (current.messages + message).takeLast(80))
+        }
+    }
+
+    fun updateMessage(id: String, transform: (YazanChatMessage) -> YazanChatMessage) {
+        _state.update { current ->
+            current.copy(
+                messages = current.messages.map { if (it.id == id) transform(it) else it }
+            )
+        }
+    }
+
+    fun clearMessages() {
+        _state.update { it.copy(messages = emptyList(), lastVoiceDigest = null) }
     }
 
     fun clearStopFlag() {

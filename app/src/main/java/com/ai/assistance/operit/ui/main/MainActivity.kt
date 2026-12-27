@@ -107,6 +107,18 @@ class MainActivity : ComponentActivity() {
     private lateinit var yazanBridge: YazanRuntimeBridge
     private val yazanConfig by lazy { YazanConfig(this) }
 
+    private val yazanPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        if (::yazanBridge.isInitialized) {
+            yazanBridge.refreshLiveStatuses()
+        }
+        val denied = results.filterValues { !it }.keys
+        if (denied.isNotEmpty()) {
+            Toast.makeText(this, "بعض الأذونات لم تُمنح — يمكنك تفعيلها من صفحة الأذونات", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private val localGgufPickerLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
@@ -117,7 +129,7 @@ class MainActivity : ComponentActivity() {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION,
                 )
             }
-            yazanBridge.saveSelectedLocalGguf(uri)
+            yazanBridge.importLocalGguf(uri)
         }
     }
 
@@ -575,33 +587,7 @@ class MainActivity : ComponentActivity() {
 
     // ======== 检查通知权限 ========
     private fun checkNotificationPermission() {
-        // Android 13 (API 33) 及以上需要请求通知权限
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val permission = Manifest.permission.POST_NOTIFICATIONS
-            when {
-                ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED -> {
-                    AppLogger.d(TAG, "通知权限已授予")
-                }
-                shouldShowRequestPermissionRationale(permission) -> {
-                    // 用户之前拒绝过，显示说明并再次请求
-                    AppLogger.d(TAG, "需要显示通知权限说明")
-                    Toast.makeText(
-                        this,
-                        getString(R.string.notification_permission_rationale),
-                        Toast.LENGTH_LONG
-                    ).show()
-                    notificationPermissionLauncher.launch(permission)
-                }
-                else -> {
-                    // 直接请求权限
-                    AppLogger.d(TAG, "请求通知权限")
-                    notificationPermissionLauncher.launch(permission)
-                }
-            }
-        } else {
-            // Android 13 以下不需要运行时通知权限
-            AppLogger.d(TAG, "Android 版本 < 13，无需请求通知权限")
-        }
+        requestYazanRuntimePermissions()
     }
 
     // ======== 检查权限级别设置 ========
@@ -655,14 +641,43 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    private fun requestYazanRuntimePermissions() {
+        val needed = buildList {
+            if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+        if (needed.isNotEmpty()) {
+            yazanPermissionsLauncher.launch(needed.toTypedArray())
+        }
+    }
+
     private fun launchYazanVoiceInput() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestYazanRuntimePermissions()
+            Toast.makeText(this, "امنح إذن المايكروفون ثم اضغط الزر مجدداً", Toast.LENGTH_SHORT).show()
+            return
+        }
         val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "ar-YE")
+            putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "ar")
             putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "تحدث إلى يزن...")
         }
         runCatching { yazanVoiceLauncher.launch(intent) }
-            .onFailure { Toast.makeText(this, "التعرف على الصوت غير متاح على الجهاز", Toast.LENGTH_SHORT).show() }
+            .onFailure {
+                val fallback = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                }
+                runCatching { yazanVoiceLauncher.launch(fallback) }
+                    .onFailure {
+                        Toast.makeText(this, "التعرف الصوتي غير مثبت — فعّل خدمة Google أو استخدم Sherpa-ONNX من مساحة Operit", Toast.LENGTH_LONG).show()
+                    }
+            }
     }
 
     // ======== 设置应用内容 ========
@@ -676,10 +691,16 @@ class MainActivity : ComponentActivity() {
                 ) {
                     YazanShell(
                         onSendCommand = { cmd -> yazanBridge.executeCommand(cmd) },
+                        onSendLocalCommand = { cmd -> yazanBridge.executeCommand(cmd, forceLocal = true) },
                         onStartVoice = { launchYazanVoiceInput() },
+                        onRequestRuntimePermissions = { requestYazanRuntimePermissions() },
                         onPickLocalGguf = {
                             localGgufPickerLauncher.launch(arrayOf("*/*"))
                         },
+                        onTestApiKey = { entry, cb -> yazanBridge.testApiKey(entry, cb) },
+                        onSpeakText = { text -> yazanBridge.speakText(text) },
+                        onStopSpeaking = { yazanBridge.stopSpeaking() },
+                        onStartOverlayBubble = { yazanBridge.startSystemFloatingOverlay() },
                         onRunSelfBootstrap = { yazanBridge.runSelfBootstrap() },
                         onRescanMdns = { yazanBridge.restartMdnsScan() },
                         onSettingsChanged = { updated ->
